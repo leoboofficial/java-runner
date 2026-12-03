@@ -354,9 +354,9 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
                   </div>
 
                   <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <div className="font-bold text-slate-900 text-xs">Step 2: Toggle Between Programs, Auto-Save &amp; Save Draft</div>
+                    <div className="font-bold text-slate-900 text-xs">Step 2: Toggle Between Programs, Auto-Save &amp; Google Sheet Draft Sync</div>
                     <p className="text-xs text-slate-700 mt-1">
-                      Select any question from the <strong>Scheduled Questions</strong> panel, the <strong>Program</strong> dropdown, or the <strong>Prev / Next</strong> buttons above the editor. Your code and test outputs are <strong>auto-saved per program</strong> in your browser, and you can click <strong>Save Draft</strong> anytime (showing a <code className="font-mono">SAVED</code> badge) so you can move between questions without losing incomplete code. Use two-click <strong>Reset</strong> (<em>Confirm Reset?</em>) only when you want to restore starter boilerplate.
+                      Select any question from the <strong>Scheduled Questions</strong> panel, the <strong>Program</strong> dropdown, or the <strong>Prev / Next</strong> buttons above the editor. Clicking <strong>Save Draft</strong> or toggling between programs syncs your code to the Google Sheet <code className="font-mono">Drafts</code> tab so you can log in from another college or home computer and resume with all <code className="font-mono">SAVED</code> programs intact. Use two-click <strong>Reset</strong> (<em>Confirm Reset?</em>) only when you want to clear your draft and restore starter boilerplate.
                     </p>
                   </div>
 

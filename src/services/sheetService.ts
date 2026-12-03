@@ -839,6 +839,9 @@ export class SheetService {
         if (data && data.success) {
           return { success: true, updatedAt: data.updatedAt, message: data.message };
         }
+        if (data && data.error) {
+          return { success: false, error: data.error };
+        }
       }
     } catch {
       // Ignore network errors and try compact GET fallback if short enough
@@ -854,13 +857,32 @@ export class SheetService {
           if (data && data.success) {
             return { success: true, updatedAt: data.updatedAt, message: data.message };
           }
+          if (data && data.error) {
+            return { success: false, error: data.error };
+          }
         }
       }
     } catch {
       // Silent fallback to local draft storage
     }
 
-    return { success: false };
+    return { success: false, error: 'Google Sheet sync unavailable (deploy latest Code.gs if Drafts tab is not active).' };
+  }
+
+  /**
+   * Student: Remove saved draft from Google Sheet Drafts tab when resetting boilerplate
+   */
+  static async deleteDraft(
+    sheetUrl: string,
+    draft: { studentEmail: string; regNo: string; exerciseId: string }
+  ): Promise<{ success: boolean }> {
+    if (!sheetUrl || !sheetUrl.startsWith('http')) return { success: false };
+    try {
+      const res = await SheetService.callAppsScriptAction(sheetUrl, 'deleteDraft', draft);
+      return { success: Boolean(res && res.success) };
+    } catch {
+      return { success: false };
+    }
   }
 
   /**
