@@ -1,6 +1,6 @@
 const express = require('express');
 const cors = require('cors');
-const { exec } = require('child_process');
+const { exec, execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -88,9 +88,9 @@ app.post('/execute', checkAuth, async (req, res) => {
         fs.writeFileSync(codePath, code, 'utf-8');
         fs.writeFileSync(inputPath, input || '', 'utf-8');
 
-        // Grant sandbox user permissions to this temporary run directory
+        // Grant sandbox user permissions synchronously before running javac/java
         try {
-          exec(`chown -R sandbox:sandbox ${workDir}`);
+          execSync(`chown -R sandbox:sandbox ${workDir}`);
         } catch (e) {}
 
         // Execute inside non-root 'sandbox' user with a 5-second hard timeout

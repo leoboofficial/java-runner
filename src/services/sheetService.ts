@@ -817,4 +817,85 @@ export class SheetService {
   ): Promise<{ success: boolean; message?: string; error?: string }> {
     return SheetService.callAppsScriptAction(sheetUrl, 'saveRubricTemplates', config);
   }
+
+  /**
+   * Student: Persist code draft to Google Sheet Drafts tab (with safe fallback if unavailable)
+   */
+  static async saveDraft(
+    sheetUrl: string,
+    draft: { studentEmail: string; regNo: string; exerciseId: string; code: string }
+  ): Promise<{ success: boolean; updatedAt?: string; message?: string; error?: string }> {
+    if (!sheetUrl || !sheetUrl.startsWith('http')) {
+      return { success: false, error: 'Google Sheet URL not configured' };
+    }
+    try {
+      const response = await fetch(sheetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'saveDraft', payload: draft }),
+      });
+      if (response.ok) {
+        const data = await response.json().catch(() => null);
+        if (data && data.success) {
+          return { success: true, updatedAt: data.updatedAt, message: data.message };
+        }
+      }
+    } catch {
+      // Ignore network errors and try compact GET fallback if short enough
+    }
+
+    try {
+      if ((draft.code || '').length <= 1500) {
+        const encoded = encodeURIComponent(JSON.stringify(draft));
+        const getUrl = `${sheetUrl}${sheetUrl.includes('?') ? '&' : '?'}action=saveDraft&payload=${encoded}&t=${Date.now()}`;
+        const response = await fetch(getUrl, { cache: 'no-store' });
+        if (response.ok) {
+          const data = await response.json().catch(() => null);
+          if (data && data.success) {
+            return { success: true, updatedAt: data.updatedAt, message: data.message };
+          }
+        }
+      }
+    } catch {
+      // Silent fallback to local draft storage
+    }
+
+    return { success: false };
+  }
+
+  /**
+   * Student: Fetch saved code drafts from Google Sheet Drafts tab
+   */
+  static async fetchDrafts(
+    sheetUrl: string,
+    regNo?: string,
+    email?: string
+  ): Promise<Array<{ exerciseId: string; code: string; updatedAt: string }> | null> {
+    if (!sheetUrl || !sheetUrl.startsWith('http')) return null;
+    if (!regNo && !email) return null;
+    try {
+      const params = new URLSearchParams({
+        action: 'getDrafts',
+        regNo: (regNo || '').trim().toUpperCase(),
+        email: (email || '').trim().toLowerCase(),
+      });
+      const url = `${sheetUrl}${sheetUrl.includes('?') ? '&' : '?'}${params.toString()}&t=${Date.now()}`;
+      const response = await fetch(url, { cache: 'no-store' });
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data)) {
+          return data
+            .filter((d: any) => d && typeof d.exerciseId === 'string' && typeof d.code === 'string')
+            .map((d: any) => ({
+              exerciseId: String(d.exerciseId).trim(),
+              code: String(d.code),
+              updatedAt: String(d.updatedAt || ''),
+            }));
+        }
+      }
+    } catch {
+      // Ignore if Apps Script is older version or unreachable
+    }
+    return null;
+  }
 }

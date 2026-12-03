@@ -20,6 +20,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { JavaRunnerService } from '../../services/javaRunner';
+import { SheetService } from '../../services/sheetService';
 import { getOrCreateDeviceId, getSavedPersonalEmail } from '../../utils/deviceAudit';
 
 interface StudentIDEProps {
@@ -64,36 +65,88 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
 
   const getDraftStorageKey = (exId: string) => `javalab_draft_${studentDraftPrefix}_${exId}`;
 
-  const readStoredDraft = (exId: string): { code: string; savedAt: string } | null => {
-    try {
-      const raw = localStorage.getItem(getDraftStorageKey(exId));
+  const readStoredDraft = (exId: string): { code: string; savedAt: string; updatedAtMs?: number } | null => {
+    const key = getDraftStorageKey(exId);
+    const tryParse = (raw: string | null) => {
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed.code === 'string') {
-        return { code: parsed.code, savedAt: parsed.savedAt || '' };
+        return {
+          code: parsed.code,
+          savedAt: String(parsed.savedAt || 'Saved'),
+          updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : undefined,
+        };
       }
+      return null;
+    };
+
+    try {
+      const fromLocal = tryParse(localStorage.getItem(key));
+      if (fromLocal) return fromLocal;
     } catch {
       // Ignore storage read errors
+    }
+    try {
+      const fromSession = tryParse(sessionStorage.getItem(key));
+      if (fromSession) return fromSession;
+    } catch {
+      // Ignore sessionStorage read errors
     }
     return null;
   };
 
-  const writeStoredDraft = (exId: string, draftCode: string): string => {
-    const savedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const writeStoredDraft = (
+    exId: string,
+    draftCode: string
+  ): { ok: boolean; savedAt: string } => {
+    const savedAt = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const key = getDraftStorageKey(exId);
+    const payload = JSON.stringify({
+      code: draftCode,
+      savedAt,
+      updatedAtMs: Date.now(),
+    });
+
+    let localOk = false;
     try {
-      localStorage.setItem(
-        getDraftStorageKey(exId),
-        JSON.stringify({ code: draftCode, savedAt })
-      );
+      localStorage.setItem(key, payload);
+      localOk = localStorage.getItem(key) === payload;
     } catch {
-      // Ignore storage quota errors
+      // Attempt to free bloated unused caches and retry once
+      try {
+        localStorage.removeItem('javalab_pro_evaluations');
+        localStorage.removeItem('javalab_pro_login_audit');
+        localStorage.setItem(key, payload);
+        localOk = localStorage.getItem(key) === payload;
+      } catch {
+        localOk = false;
+      }
     }
-    return savedAt;
+
+    let sessionOk = false;
+    try {
+      sessionStorage.setItem(key, payload);
+      sessionOk = sessionStorage.getItem(key) === payload;
+    } catch {
+      sessionOk = false;
+    }
+
+    return { ok: localOk || sessionOk, savedAt };
   };
 
   const removeStoredDraft = (exId: string) => {
+    const key = getDraftStorageKey(exId);
     try {
-      localStorage.removeItem(getDraftStorageKey(exId));
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors
+    }
+    try {
+      sessionStorage.removeItem(key);
     } catch {
       // Ignore storage errors
     }
@@ -121,8 +174,8 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
     const map: Record<string, string> = {};
     exercises.forEach((ex) => {
       const stored = readStoredDraft(ex.id);
-      if (stored?.savedAt) {
-        map[ex.id] = stored.savedAt;
+      if (stored) {
+        map[ex.id] = stored.savedAt || 'Saved';
       }
     });
     return map;
@@ -149,6 +202,7 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
   const [consoleIsError, setConsoleIsError] = useState(false);
 
   const [justSaved, setJustSaved] = useState(false);
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
   const [localViolations, setLocalViolations] = useState<Violation[]>([]);
@@ -159,46 +213,58 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
   latestCodeRef.current = code;
   const selectedExRef = useRef(selectedEx);
   selectedExRef.current = selectedEx;
+  const draftsByExRef = useRef(draftsByEx);
+  draftsByExRef.current = draftsByEx;
+  const savedTimeByExRef = useRef(savedTimeByEx);
+  savedTimeByExRef.current = savedTimeByEx;
 
-  // Hydrate drafts when exercises list changes and keep selectedEx valid
+  // Hydrate local drafts whenever exercises or student identity changes, and keep selectedEx valid
   useEffect(() => {
     if (exercises.length === 0) return;
 
-    setDraftsByEx((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      exercises.forEach((ex) => {
-        if (next[ex.id] === undefined) {
-          const stored = readStoredDraft(ex.id);
-          if (stored) {
-            next[ex.id] = stored.code;
-            changed = true;
-          }
+    const hydratedDrafts: Record<string, string> = { ...draftsByExRef.current };
+    const hydratedTimes: Record<string, string> = { ...savedTimeByExRef.current };
+    let draftsChanged = false;
+    let timesChanged = false;
+
+    exercises.forEach((ex) => {
+      const stored = readStoredDraft(ex.id);
+      if (stored) {
+        if (hydratedDrafts[ex.id] === undefined) {
+          hydratedDrafts[ex.id] = stored.code;
+          draftsChanged = true;
         }
-      });
-      return changed ? next : prev;
+        if (!hydratedTimes[ex.id]) {
+          hydratedTimes[ex.id] = stored.savedAt || 'Saved';
+          timesChanged = true;
+        }
+      }
     });
 
-    setSavedTimeByEx((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      exercises.forEach((ex) => {
-        if (!next[ex.id]) {
-          const stored = readStoredDraft(ex.id);
-          if (stored?.savedAt) {
-            next[ex.id] = stored.savedAt;
-            changed = true;
-          }
-        }
-      });
-      return changed ? next : prev;
-    });
+    if (draftsChanged) {
+      draftsByExRef.current = hydratedDrafts;
+      setDraftsByEx(hydratedDrafts);
+    }
+    if (timesChanged) {
+      savedTimeByExRef.current = hydratedTimes;
+      setSavedTimeByEx(hydratedTimes);
+    }
 
-    if (selectedEx) {
-      const fresh = exercises.find((e) => e.id === selectedEx.id);
+    const curSelected = selectedExRef.current;
+    if (curSelected) {
+      const fresh = exercises.find((e) => e.id === curSelected.id);
       if (fresh) {
-        if (fresh !== selectedEx) {
+        if (fresh !== curSelected) {
           setSelectedEx(fresh);
+        }
+        // If editor still holds untouched default boilerplate while a stored draft was hydrated, load the stored draft
+        const storedForCur = readStoredDraft(fresh.id);
+        if (
+          storedForCur &&
+          (latestCodeRef.current === DEFAULT_STARTER_CODE || latestCodeRef.current === getStarterCode(fresh)) &&
+          storedForCur.code !== latestCodeRef.current
+        ) {
+          setCode(storedForCur.code);
         }
       } else {
         const fallback = activeExercises[0] || exercises[0];
@@ -208,7 +274,57 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
       const fallback = activeExercises[0] || exercises[0];
       if (fallback) handleSelectExercise(fallback);
     }
-  }, [exercises]);
+  }, [exercises, studentDraftPrefix]);
+
+  // Also hydrate cloud drafts from Google Sheets Drafts tab (if available) when student opens IDE
+  useEffect(() => {
+    const sheetUrl = settings.googleSheetsUrl;
+    if (!sheetUrl || !sheetUrl.startsWith('http') || exercises.length === 0) return;
+    if (!currentUser.regNo && !currentUser.email) return;
+
+    let cancelled = false;
+    SheetService.fetchDrafts(sheetUrl, currentUser.regNo, currentUser.email).then((cloudDrafts) => {
+      if (cancelled || !cloudDrafts || cloudDrafts.length === 0) return;
+
+      const nextDrafts = { ...draftsByExRef.current };
+      const nextTimes = { ...savedTimeByExRef.current };
+      let changed = false;
+
+      cloudDrafts.forEach((cd) => {
+        const ex = exercises.find((e) => e.id === cd.exerciseId);
+        if (!ex || !cd.code) return;
+        const local = readStoredDraft(cd.exerciseId);
+        const cloudTimeMs = cd.updatedAt ? new Date(cd.updatedAt).getTime() : 0;
+        const localTimeMs = local?.updatedAtMs || 0;
+        const isCurrentUntouched =
+          selectedExRef.current?.id === cd.exerciseId &&
+          (latestCodeRef.current === DEFAULT_STARTER_CODE || latestCodeRef.current === getStarterCode(ex));
+
+        if (!local || (cloudTimeMs > localTimeMs && cd.code !== local.code)) {
+          const { ok, savedAt } = writeStoredDraft(cd.exerciseId, cd.code);
+          nextDrafts[cd.exerciseId] = cd.code;
+          if (ok || cd.updatedAt) {
+            nextTimes[cd.exerciseId] = savedAt;
+          }
+          changed = true;
+          if (selectedExRef.current?.id === cd.exerciseId && (isCurrentUntouched || !local)) {
+            setCode(cd.code);
+          }
+        }
+      });
+
+      if (changed) {
+        draftsByExRef.current = nextDrafts;
+        savedTimeByExRef.current = nextTimes;
+        setDraftsByEx(nextDrafts);
+        setSavedTimeByEx(nextTimes);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.googleSheetsUrl, currentUser.regNo, currentUser.email, exercises.length]);
 
   // Switch exercise when parent preselects one
   useEffect(() => {
@@ -225,17 +341,51 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
     if (!selectedEx) return;
     const exId = selectedEx.id;
     const starter = getStarterCode(selectedEx);
-    const hasExistingDraft = Boolean(savedTimeByEx[exId] || readStoredDraft(exId));
+    const hasExistingDraft = Boolean(savedTimeByExRef.current[exId] || readStoredDraft(exId));
 
     if (code === starter && !hasExistingDraft) return;
 
     const timer = setTimeout(() => {
-      const savedAt = writeStoredDraft(exId, code);
-      setSavedTimeByEx((prev) => ({ ...prev, [exId]: savedAt }));
+      const { ok, savedAt } = writeStoredDraft(exId, code);
+      if (ok) {
+        setSaveErrorMsg(null);
+        savedTimeByExRef.current = { ...savedTimeByExRef.current, [exId]: savedAt };
+        setSavedTimeByEx((prev) => ({ ...prev, [exId]: savedAt }));
+      }
     }, 300);
 
     return () => clearTimeout(timer);
   }, [code, selectedEx?.id]);
+
+  // Flush any pending unsaved code immediately on page refresh/hide/unmount
+  useEffect(() => {
+    const flushCurrentDraft = () => {
+      const cur = selectedExRef.current;
+      if (!cur) return;
+      const latest = latestCodeRef.current;
+      const starter = getStarterCode(cur);
+      const hadDraft = Boolean(savedTimeByExRef.current[cur.id] || readStoredDraft(cur.id));
+      if (latest !== starter || hadDraft) {
+        writeStoredDraft(cur.id, latest);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushCurrentDraft();
+      }
+    };
+
+    window.addEventListener('beforeunload', flushCurrentDraft);
+    window.addEventListener('pagehide', flushCurrentDraft);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      flushCurrentDraft();
+      window.removeEventListener('beforeunload', flushCurrentDraft);
+      window.removeEventListener('pagehide', flushCurrentDraft);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [studentDraftPrefix]);
 
   // Helper to switch between programs cleanly without losing unsaved code or results
   const handleSelectExercise = (targetEx: Exercise) => {
@@ -243,17 +393,21 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
     if (current && current.id !== targetEx.id) {
       const currentCode = latestCodeRef.current;
       const starter = getStarterCode(current);
-      const hadDraft = Boolean(savedTimeByEx[current.id] || readStoredDraft(current.id));
+      const hadDraft = Boolean(savedTimeByExRef.current[current.id] || readStoredDraft(current.id));
 
-      setDraftsByEx((prev) => ({ ...prev, [current.id]: currentCode }));
+      draftsByExRef.current = { ...draftsByExRef.current, [current.id]: currentCode };
+      setDraftsByEx(draftsByExRef.current);
       if (currentCode !== starter || hadDraft) {
-        const savedAt = writeStoredDraft(current.id, currentCode);
-        setSavedTimeByEx((prev) => ({ ...prev, [current.id]: savedAt }));
+        const { ok, savedAt } = writeStoredDraft(current.id, currentCode);
+        if (ok) {
+          savedTimeByExRef.current = { ...savedTimeByExRef.current, [current.id]: savedAt };
+          setSavedTimeByEx(savedTimeByExRef.current);
+        }
       }
     }
 
     const stored = readStoredDraft(targetEx.id);
-    const nextCode = draftsByEx[targetEx.id] ?? stored?.code ?? getStarterCode(targetEx);
+    const nextCode = draftsByExRef.current[targetEx.id] ?? stored?.code ?? getStarterCode(targetEx);
     const cachedResults = resultsByEx[targetEx.id];
 
     setSelectedEx(targetEx);
@@ -264,23 +418,58 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
     setCustomOutputText(cachedResults?.consoleOutput ?? '');
     setConsoleIsError(Boolean(cachedResults?.consoleIsError));
     setConfirmReset(false);
+    setSaveErrorMsg(null);
   };
 
   const handleCodeChange = (newCode: string) => {
     setCode(newCode);
     if (selectedEx) {
+      draftsByExRef.current = { ...draftsByExRef.current, [selectedEx.id]: newCode };
       setDraftsByEx((prev) => ({ ...prev, [selectedEx.id]: newCode }));
     }
   };
 
-  const handleManualSaveDraft = () => {
+  const handleManualSaveDraft = async () => {
     if (!selectedEx) return;
     const exId = selectedEx.id;
-    const savedAt = writeStoredDraft(exId, code);
-    setDraftsByEx((prev) => ({ ...prev, [exId]: code }));
-    setSavedTimeByEx((prev) => ({ ...prev, [exId]: savedAt }));
-    setJustSaved(true);
-    setTimeout(() => setJustSaved(false), 1800);
+    const currentCode = latestCodeRef.current;
+    const { ok, savedAt } = writeStoredDraft(exId, currentCode);
+
+    draftsByExRef.current = { ...draftsByExRef.current, [exId]: currentCode };
+    setDraftsByEx((prev) => ({ ...prev, [exId]: currentCode }));
+
+    if (ok) {
+      setSaveErrorMsg(null);
+      savedTimeByExRef.current = { ...savedTimeByExRef.current, [exId]: savedAt };
+      setSavedTimeByEx((prev) => ({ ...prev, [exId]: savedAt }));
+      setJustSaved(true);
+      setTimeout(() => setJustSaved(false), 1800);
+    } else {
+      setSaveErrorMsg('Browser storage blocked/full — syncing draft to Google Sheet...');
+    }
+
+    // Also sync to Google Sheet Drafts tab in background so drafts survive browser/PC changes
+    if (settings.googleSheetsUrl && (currentUser.regNo || currentUser.email)) {
+      const cloudRes = await SheetService.saveDraft(settings.googleSheetsUrl, {
+        studentEmail: currentUser.email || '',
+        regNo: currentUser.regNo || '',
+        exerciseId: exId,
+        code: currentCode,
+      });
+      if (cloudRes.success) {
+        setSaveErrorMsg(null);
+        if (!ok) {
+          savedTimeByExRef.current = { ...savedTimeByExRef.current, [exId]: savedAt };
+          setSavedTimeByEx((prev) => ({ ...prev, [exId]: savedAt }));
+          setJustSaved(true);
+          setTimeout(() => setJustSaved(false), 1800);
+        }
+      } else if (!ok) {
+        setSaveErrorMsg('Could not save draft: browser storage is blocked or full.');
+      }
+    } else if (!ok) {
+      setSaveErrorMsg('Could not save draft: browser storage is blocked or full.');
+    }
   };
 
   useEffect(() => {
@@ -358,8 +547,11 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
 
   const handleRunPublic = async () => {
     if (selectedEx) {
-      const savedAt = writeStoredDraft(selectedEx.id, code);
-      setSavedTimeByEx((prev) => ({ ...prev, [selectedEx.id]: savedAt }));
+      const { ok, savedAt } = writeStoredDraft(selectedEx.id, latestCodeRef.current);
+      if (ok) {
+        savedTimeByExRef.current = { ...savedTimeByExRef.current, [selectedEx.id]: savedAt };
+        setSavedTimeByEx((prev) => ({ ...prev, [selectedEx.id]: savedAt }));
+      }
     }
 
     if (useCustomInput) {
@@ -421,8 +613,11 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
   const handleSubmitCode = async () => {
     if (!selectedEx) return;
 
-    const savedAt = writeStoredDraft(selectedEx.id, code);
-    setSavedTimeByEx((prev) => ({ ...prev, [selectedEx.id]: savedAt }));
+    const { ok, savedAt } = writeStoredDraft(selectedEx.id, latestCodeRef.current);
+    if (ok) {
+      savedTimeByExRef.current = { ...savedTimeByExRef.current, [selectedEx.id]: savedAt };
+      setSavedTimeByEx((prev) => ({ ...prev, [selectedEx.id]: savedAt }));
+    }
 
     setIsSubmitting(true);
     setActiveConsoleTab('tests');
@@ -510,12 +705,13 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
     setConfirmReset(false);
     if (selectedEx) {
       removeStoredDraft(selectedEx.id);
-      setDraftsByEx((prev) => ({ ...prev, [selectedEx.id]: starter }));
-      setSavedTimeByEx((prev) => {
-        const copy = { ...prev };
-        delete copy[selectedEx.id];
-        return copy;
-      });
+      draftsByExRef.current = { ...draftsByExRef.current, [selectedEx.id]: starter };
+      setDraftsByEx(draftsByExRef.current);
+      const nextTimes = { ...savedTimeByExRef.current };
+      delete nextTimes[selectedEx.id];
+      savedTimeByExRef.current = nextTimes;
+      setSavedTimeByEx(nextTimes);
+      setSaveErrorMsg(null);
       setResultsByEx((prev) => {
         const copy = { ...prev };
         delete copy[selectedEx.id];
@@ -785,6 +981,11 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
                 {currentSavedTime && (
                   <span className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md font-medium">
                     Saved {currentSavedTime}
+                  </span>
+                )}
+                {saveErrorMsg && (
+                  <span className="text-[10px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md font-medium">
+                    {saveErrorMsg}
                   </span>
                 )}
               </div>

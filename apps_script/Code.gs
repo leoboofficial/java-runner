@@ -34,6 +34,8 @@ function doGet(e) {
         "?action=getLoginAudit",
         "?action=getExamConfig",
         "?action=getRubricTemplates",
+        "?action=getDrafts&regNo=...",
+        "?action=saveDraft&payload=...",
         "?action=saveExercise&payload=...",
         "?action=saveExamConfig&payload=...",
         "?action=saveRubricTemplates&payload=...",
@@ -110,6 +112,9 @@ function doPost(e) {
     if (action === 'saveEvaluation') {
       return jsonResponse(saveEvaluation(payload));
     }
+    if (action === 'saveDraft') {
+      return jsonResponse(saveDraft(payload));
+    }
     if (action === 'coordinatorLogin') {
       return jsonResponse(coordinatorLogin(payload));
     }
@@ -170,6 +175,18 @@ function handleApiGet(e) {
   }
   if (action === 'getRubricTemplates') {
     return jsonResponse(getRubricTemplates());
+  }
+  if (action === 'getDrafts') {
+    return jsonResponse(getDrafts(e.parameter.regNo, e.parameter.email));
+  }
+  if (action === 'saveDraft') {
+    let payload = {};
+    if (e.parameter.payload) {
+      try { payload = JSON.parse(e.parameter.payload); } catch (pErr) { payload = e.parameter; }
+    } else {
+      payload = e.parameter;
+    }
+    return jsonResponse(saveDraft(payload));
   }
   if (action === 'saveExamConfig') {
     let payload = {};
@@ -1665,9 +1682,93 @@ function setupAllSheets() {
     evalSheet.getRange(1, 1, 1, 18).setFontWeight('bold');
   }
 
+  const draftSheet = getSheet('Drafts');
+  if (draftSheet.getLastRow() === 0) {
+    draftSheet.appendRow(['UpdatedAt', 'StudentKey', 'Official Email', 'Reg No', 'Exercise ID', 'Draft Code']);
+    draftSheet.getRange(1, 1, 1, 6).setFontWeight('bold');
+  }
+
   ensureCoordinatorAuthRow();
   ensureExamConfig();
   ensureRubricTemplates();
 
-  return { success: true, message: 'All 10 Google Sheet tabs initialized cleanly (including ExamConfig & RubricTemplates).' };
+  return { success: true, message: 'All 11 Google Sheet tabs initialized cleanly (including Drafts, ExamConfig & RubricTemplates).' };
+}
+
+// ==============================================================================
+// 10. STUDENT CODE DRAFTS (CROSS-DEVICE SAVE DRAFT PERSISTENCE)
+// ==============================================================================
+function saveDraft(payload) {
+  if (!payload) return { success: false, error: 'No draft payload provided' };
+  const email = String(payload.studentEmail || '').trim().toLowerCase();
+  const regNo = String(payload.regNo || '').trim().toUpperCase();
+  const exerciseId = String(payload.exerciseId || '').trim();
+  const code = String(payload.code !== undefined ? payload.code : '');
+  const studentKey = regNo || email;
+  if (!studentKey || !exerciseId) {
+    return { success: false, error: 'Student RegNo/Email and Exercise ID are required.' };
+  }
+
+  const sheet = getSheet('Drafts');
+  const headers = ['UpdatedAt', 'StudentKey', 'Official Email', 'Reg No', 'Exercise ID', 'Draft Code'];
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+  }
+
+  const rows = sheet.getDataRange().getValues();
+  let targetRow = -1;
+  for (let i = 1; i < rows.length; i++) {
+    const rKey = String(rows[i][1] || '').trim().toUpperCase();
+    const rEmail = String(rows[i][2] || '').trim().toLowerCase();
+    const rExId = String(rows[i][4] || '').trim();
+    if (rExId === exerciseId && (rKey === studentKey.toUpperCase() || (email && rEmail === email))) {
+      targetRow = i + 1;
+      break;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const rowValues = [nowIso, studentKey.toUpperCase(), email, regNo, exerciseId, code];
+  if (targetRow > 0) {
+    const range = sheet.getRange(targetRow, 1, 1, rowValues.length);
+    range.setNumberFormat('@');
+    range.setValues([rowValues]);
+  } else {
+    sheet.appendRow(rowValues);
+    sheet.getRange(sheet.getLastRow(), 1, 1, rowValues.length).setNumberFormat('@');
+  }
+
+  return { success: true, updatedAt: nowIso, message: 'Draft saved to Google Sheet!' };
+}
+
+function getDrafts(regNo, email) {
+  const cleanReg = String(regNo || '').trim().toUpperCase();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanReg && !cleanEmail) return [];
+
+  const sheet = getSheet('Drafts');
+  const rows = sheet.getDataRange().getValues();
+  if (rows.length <= 1) return [];
+
+  const results = [];
+  for (let i = 1; i < rows.length; i++) {
+    const rKey = String(rows[i][1] || '').trim().toUpperCase();
+    const rEmail = String(rows[i][2] || '').trim().toLowerCase();
+    const rReg = String(rows[i][3] || '').trim().toUpperCase();
+    const exId = String(rows[i][4] || '').trim();
+    if (!exId) continue;
+
+    const matches =
+      (cleanReg && (rReg === cleanReg || rKey === cleanReg)) ||
+      (cleanEmail && (rEmail === cleanEmail || rKey === cleanEmail.toUpperCase()));
+    if (!matches) continue;
+
+    results.push({
+      updatedAt: String(rows[i][0] || ''),
+      exerciseId: exId,
+      code: String(rows[i][5] || '')
+    });
+  }
+  return results;
 }

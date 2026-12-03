@@ -127,10 +127,7 @@ export default function App() {
   const [students, setStudents] = useState<StudentRecord[]>(INITIAL_STUDENTS);
   const [faculty, setFaculty] = useState<FacultyRecord[]>(INITIAL_FACULTY);
 
-  const EVALUATIONS_STORAGE_KEY = 'javalab_pro_evaluations';
   const [evaluations, setEvaluations] = useState<StudentLabRecordSubmission[]>([]);
-
-  const LOGIN_AUDIT_STORAGE_KEY = 'javalab_pro_login_audit';
   const [loginAudit, setLoginAudit] = useState<LoginAuditRecord[]>([]);
 
   const [examConfig, setExamConfig] = useState<ExamModeConfig>({
@@ -196,15 +193,9 @@ export default function App() {
       if (freshViolations !== null) setViolations(freshViolations);
       if (freshEvals !== null) {
         setEvaluations(freshEvals);
-        try {
-          localStorage.setItem(EVALUATIONS_STORAGE_KEY, JSON.stringify(freshEvals));
-        } catch (e) {}
       }
       if (freshAudit !== null) {
         setLoginAudit(freshAudit);
-        try {
-          localStorage.setItem(LOGIN_AUDIT_STORAGE_KEY, JSON.stringify(freshAudit));
-        } catch (e) {}
       }
       setExamConfig(freshExamCfg);
       setRubricConfig(freshRubrics);
@@ -222,6 +213,12 @@ export default function App() {
 
   // Sync exercises, faculty, students, evaluations, submissions, violations, loginAudit, examConfig & rubricConfig directly from Google Sheets
   React.useEffect(() => {
+    // Reclaim browser localStorage quota previously used by unused evaluation/audit caches so Save Draft always succeeds
+    try {
+      localStorage.removeItem('javalab_pro_evaluations');
+      localStorage.removeItem('javalab_pro_login_audit');
+    } catch (e) {}
+
     if (settings.googleSheetsUrl && settings.googleSheetsUrl.startsWith('http')) {
       syncAllFromSheets(settings.googleSheetsUrl);
     }
@@ -405,9 +402,6 @@ export default function App() {
         idx !== -1
           ? prev.map((item, i) => (i === idx ? normalizedEval : item))
           : [normalizedEval, ...prev];
-      try {
-        localStorage.setItem(EVALUATIONS_STORAGE_KEY, JSON.stringify(updated));
-      } catch (e) {}
       return updated;
     });
 
@@ -570,9 +564,6 @@ export default function App() {
     }
 
     setEvaluations(updatedEvals);
-    try {
-      localStorage.setItem(EVALUATIONS_STORAGE_KEY, JSON.stringify(updatedEvals));
-    } catch (e) {}
 
     showToast(`Auto-evaluated and approved ${evaluatedCount} pending ${assessmentType} record(s)!`);
   };
@@ -593,9 +584,6 @@ export default function App() {
       );
       const updated =
         idx !== -1 ? prev.map((item, i) => (i === idx ? normalized : item)) : [normalized, ...prev];
-      try {
-        localStorage.setItem(EVALUATIONS_STORAGE_KEY, JSON.stringify(updated));
-      } catch (e) {}
       return updated;
     });
 
@@ -708,13 +696,7 @@ export default function App() {
         status: alertMsg ? 'FLAGGED: MULTI-STUDENT PROXY' : 'CLEAR',
       };
 
-      setLoginAudit((prev) => {
-        const updated = [auditEntry, ...prev];
-        try {
-          localStorage.setItem(LOGIN_AUDIT_STORAGE_KEY, JSON.stringify(updated));
-        } catch (e) {}
-        return updated;
-      });
+      setLoginAudit((prev) => [auditEntry, ...prev]);
     }
 
     setCurrentUser(enrichedUser);
