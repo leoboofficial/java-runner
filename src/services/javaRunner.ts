@@ -468,10 +468,54 @@ export class JavaRunnerService {
     // Transform try/catch/finally & try-with-resources before variable replacements
     body = this.transformTryCatchBlocks(body);
 
-    // Output statements (System.out and System.err)
-    body = body.replace(/System\.(?:out|err)\.println\s*\((.*?)\);/g, 'println($1);');
-    body = body.replace(/System\.(?:out|err)\.print\s*\((.*?)\);/g, 'print($1);');
-    body = body.replace(/System\.(?:out|err)\.printf\s*\((.*?)\);/g, 'printf($1);');
+    // Output statements (System.out and System.err, supports single/multi-line & nested calls)
+    {
+      let out = '';
+      let idx = 0;
+      let inStr = false;
+      let inChar = false;
+      let esc = false;
+      while (idx < body.length) {
+        const ch = body[idx];
+        if ((inStr || inChar) && esc) {
+          out += ch;
+          esc = false;
+          idx++;
+          continue;
+        }
+        if ((inStr || inChar) && ch === '\\') {
+          out += ch;
+          esc = true;
+          idx++;
+          continue;
+        }
+        if (ch === '"' && !inChar) {
+          inStr = !inStr;
+          out += ch;
+          idx++;
+          continue;
+        }
+        if (ch === "'" && !inStr) {
+          inChar = !inChar;
+          out += ch;
+          idx++;
+          continue;
+        }
+        if (!inStr && !inChar) {
+          const slice = body.slice(idx);
+          const sysMatch = slice.match(/^System\s*\.\s*(?:out|err)\s*\.\s*(println|print|printf|format)\s*\(/);
+          if (sysMatch) {
+            const fnName = sysMatch[1] === 'format' ? 'printf' : sysMatch[1];
+            out += `${fnName}(`;
+            idx += sysMatch[0].length;
+            continue;
+          }
+        }
+        out += ch;
+        idx++;
+      }
+      body = out;
+    }
 
     // Scanner
     body = body.replace(/Scanner\s+[a-zA-Z0-9_]+\s*=\s*new\s+Scanner\s*\([^)]*\);/g, '// scanner init');
@@ -535,22 +579,158 @@ export class JavaRunnerService {
 
     // Context environment
     let currentLine = '';
+    const print = (...args: any[]) => {
+      const text = args.map((a) => (a === undefined ? 'null' : globalThis.String(a))).join('');
+      const parts = (currentLine + text).split('\n');
+      for (let p = 0; p < parts.length - 1; p++) {
+        outputBuffer.push(parts[p]);
+      }
+      currentLine = parts[parts.length - 1];
+    };
+
     const println = (...args: any[]) => {
-      const line = currentLine + args.map((a) => (a === undefined ? 'null' : String(a))).join('');
-      outputBuffer.push(line);
+      print(...args);
+      outputBuffer.push(currentLine);
       currentLine = '';
     };
 
-    const print = (...args: any[]) => {
-      currentLine += args.map((a) => (a === undefined ? 'null' : String(a))).join('');
+    // Java Formatter implementation for String.format(...) & System.out.printf/format(...)
+    const formatJavaString = (formatOrLocale: any, ...rawArgs: any[]): string => {
+      let fmt: string;
+      let args: any[];
+      if (typeof formatOrLocale !== 'string' && typeof rawArgs[0] === 'string') {
+        fmt = rawArgs[0];
+        args = rawArgs.slice(1);
+      } else {
+        fmt = globalThis.String(formatOrLocale ?? '');
+        args = rawArgs;
+      }
+
+      let seqIdx = 0;
+      const specRegex = /%(?:(\d+)\$)?([-#+ 0,(]*)(\d+)?(?:\.(\d+))?([a-zA-Z%])/g;
+
+      return fmt.replace(specRegex, (full, posStr, flagsStr, widthStr, precStr, conv) => {
+        if (conv === '%') return '%';
+        if (conv === 'n') return '\n';
+
+        const argIdx = posStr ? parseInt(posStr, 10) - 1 : seqIdx++;
+        const arg = args[argIdx];
+        const flags = flagsStr || '';
+        const leftAlign = flags.includes('-');
+        const plusSign = flags.includes('+');
+        const spaceSign = flags.includes(' ');
+        const zeroPad = flags.includes('0') && !leftAlign;
+        const commaGroup = flags.includes(',');
+        const parenNeg = flags.includes('(');
+        const width = widthStr ? parseInt(widthStr, 10) : 0;
+        const hasPrec = precStr !== undefined;
+        const prec = hasPrec ? parseInt(precStr, 10) : undefined;
+
+        const addCommas = (intPart: string) =>
+          commaGroup ? intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : intPart;
+
+        const padResult = (sign: string, bodyText: string, allowZeroPad: boolean): string => {
+          const totalLen = sign.length + bodyText.length;
+          if (totalLen >= width) return sign + bodyText;
+          const padLen = width - totalLen;
+          if (allowZeroPad && zeroPad) {
+            return sign + '0'.repeat(padLen) + bodyText;
+          }
+          const spaces = ' '.repeat(padLen);
+          return leftAlign ? sign + bodyText + spaces : spaces + sign + bodyText;
+        };
+
+        const wrapParen = (isNeg: boolean, sign: string, numBody: string) => {
+          if (isNeg && parenNeg) {
+            return { sign: '', body: `(${numBody})` };
+          }
+          return { sign, body: numBody };
+        };
+
+        switch (conv) {
+          case 'd': {
+            const n = Math.trunc(Number(arg ?? 0));
+            if (Number.isNaN(n)) return 'NaN';
+            const isNeg = n < 0;
+            const sign = isNeg ? '-' : plusSign ? '+' : spaceSign ? ' ' : '';
+            const absStr = addCommas(globalThis.String(Math.abs(n)));
+            const wrapped = wrapParen(isNeg, sign, absStr);
+            return padResult(wrapped.sign, wrapped.body, true);
+          }
+          case 'f': {
+            const n = Number(arg ?? 0);
+            if (Number.isNaN(n)) return 'NaN';
+            if (!Number.isFinite(n)) return n < 0 ? '-Infinity' : 'Infinity';
+            const p = prec !== undefined ? prec : 6;
+            const isNeg = n < 0 || Object.is(n, -0);
+            const sign = isNeg ? '-' : plusSign ? '+' : spaceSign ? ' ' : '';
+            const fixed = Math.abs(n).toFixed(p);
+            const [intPart, decPart] = fixed.split('.');
+            const formattedNum = decPart !== undefined ? `${addCommas(intPart)}.${decPart}` : addCommas(intPart);
+            const wrapped = wrapParen(isNeg, sign, formattedNum);
+            return padResult(wrapped.sign, wrapped.body, true);
+          }
+          case 'e':
+          case 'E': {
+            const n = Number(arg ?? 0);
+            if (Number.isNaN(n)) return 'NaN';
+            if (!Number.isFinite(n)) return n < 0 ? '-Infinity' : 'Infinity';
+            const p = prec !== undefined ? prec : 6;
+            const isNeg = n < 0;
+            const sign = isNeg ? '-' : plusSign ? '+' : spaceSign ? ' ' : '';
+            let expStr = Math.abs(n).toExponential(p);
+            expStr = expStr.replace(/e([+-])(\d)$/, 'e$10$2');
+            if (conv === 'E') expStr = expStr.toUpperCase();
+            const wrapped = wrapParen(isNeg, sign, expStr);
+            return padResult(wrapped.sign, wrapped.body, true);
+          }
+          case 'g':
+          case 'G': {
+            const n = Number(arg ?? 0);
+            if (Number.isNaN(n)) return 'NaN';
+            const p = prec !== undefined ? Math.max(1, prec) : 6;
+            let s = globalThis.String(Number(n.toPrecision(p)));
+            if (conv === 'G') s = s.toUpperCase();
+            return padResult('', s, true);
+          }
+          case 'x':
+          case 'X': {
+            const n = Math.trunc(Number(arg ?? 0)) >>> 0;
+            let hex = n.toString(16);
+            if (conv === 'X') hex = hex.toUpperCase();
+            return padResult('', hex, true);
+          }
+          case 'o': {
+            const n = Math.trunc(Number(arg ?? 0)) >>> 0;
+            return padResult('', n.toString(8), true);
+          }
+          case 'c':
+          case 'C': {
+            let chStr = typeof arg === 'number' ? globalThis.String.fromCharCode(arg) : globalThis.String(arg ?? ' ').slice(0, 1);
+            if (conv === 'C') chStr = chStr.toUpperCase();
+            return padResult('', chStr, false);
+          }
+          case 'b':
+          case 'B': {
+            let boolStr = arg === false || arg === null || arg === undefined ? 'false' : 'true';
+            if (conv === 'B') boolStr = boolStr.toUpperCase();
+            return padResult('', boolStr, false);
+          }
+          case 's':
+          case 'S': {
+            let s = arg === null || arg === undefined ? 'null' : globalThis.String(arg);
+            if (prec !== undefined) s = s.slice(0, prec);
+            if (conv === 'S') s = s.toUpperCase();
+            return padResult('', s, false);
+          }
+          default:
+            return arg !== undefined ? globalThis.String(arg) : full;
+        }
+      });
     };
 
-    const printf = (format: string, ...args: any[]) => {
-      let idx = 0;
-      const formatted = format.replace(/%[difs]/g, () => {
-        return args[idx++] ?? '';
-      });
-      print(formatted);
+    const printf = (format: any, ...args: any[]) => {
+      print(formatJavaString(format, ...args));
     };
 
     // Java Exception Hierarchy & Sandbox Helpers
@@ -641,29 +821,65 @@ export class JavaRunnerService {
       return typesList.includes(errType);
     };
 
+    const JavaString: any = function (this: any, val: any = '') {
+      if (new.target) {
+        return new globalThis.String(val);
+      }
+      return globalThis.String(val);
+    };
+    JavaString.prototype = globalThis.String.prototype;
+    JavaString.format = formatJavaString;
+    JavaString.valueOf = (val: any) => (val === null || val === undefined ? 'null' : globalThis.String(val));
+    JavaString.join = (delimiter: string, ...elements: any[]) => {
+      const list = elements.length === 1 && Array.isArray(elements[0]) ? elements[0] : elements;
+      return list.map((x) => globalThis.String(x)).join(delimiter);
+    };
+
+    const Locale = {
+      US: { __isJavaLocale: true, code: 'en-US', toString: () => 'en-US' },
+      UK: { __isJavaLocale: true, code: 'en-GB', toString: () => 'en-GB' },
+      ENGLISH: { __isJavaLocale: true, code: 'en', toString: () => 'en' },
+      ROOT: { __isJavaLocale: true, code: 'root', toString: () => '' },
+      getDefault: () => ({ __isJavaLocale: true, code: 'en-US', toString: () => 'en-US' }),
+    };
+
+    const JavaMath = Object.assign(Object.create(Math), {
+      toDegrees: (rad: number) => (rad * 180) / Math.PI,
+      toRadians: (deg: number) => (deg * Math.PI) / 180,
+    });
+
     const Integer = {
       parseInt: (s: string) => {
-        const clean = String(s ?? '').trim();
+        const clean = globalThis.String(s ?? '').trim();
         if (!/^[+-]?\d+$/.test(clean)) {
           throw new exceptionClasses.NumberFormatException(`For input string: "${s}"`);
         }
         return parseInt(clean, 10);
       },
-      toString: (n: number) => String(n),
+      valueOf: (s: any) =>
+        typeof s === 'number' ? Math.trunc(s) : Integer.parseInt(globalThis.String(s)),
+      toString: (n: number) => globalThis.String(n),
+      toBinaryString: (n: number) => (Math.trunc(n) >>> 0).toString(2),
+      toHexString: (n: number) => (Math.trunc(n) >>> 0).toString(16),
+      toOctalString: (n: number) => (Math.trunc(n) >>> 0).toString(8),
       MAX_VALUE: 2147483647,
       MIN_VALUE: -2147483648,
     };
 
     const Double = {
       parseDouble: (s: string) => {
-        const clean = String(s ?? '').trim();
+        const clean = globalThis.String(s ?? '').trim();
         const val = Number(clean);
         if (!clean || isNaN(val)) {
           throw new exceptionClasses.NumberFormatException(`For input string: "${s}"`);
         }
         return val;
       },
-      toString: (n: number) => String(n),
+      valueOf: (s: any) =>
+        typeof s === 'number' ? s : Double.parseDouble(globalThis.String(s)),
+      toString: (n: number) => globalThis.String(n),
+      isNaN: (n: number) => Number.isNaN(n),
+      isInfinite: (n: number) => !Number.isFinite(n) && !Number.isNaN(n),
     };
 
     const readToken = () => {
@@ -716,6 +932,8 @@ export class JavaRunnerService {
         'readLine',
         'hasNextToken',
         'Math',
+        'String',
+        'Locale',
         'Integer',
         'Double',
         '__wrapJavaError',
@@ -732,7 +950,9 @@ export class JavaRunnerService {
         readDouble,
         readLine,
         hasNextToken,
-        Math,
+        JavaMath,
+        JavaString,
+        Locale,
         Integer,
         Double,
         __wrapJavaError,
