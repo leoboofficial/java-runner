@@ -814,7 +814,13 @@ export default function App() {
     const lockEscIfFullscreen = () => {
       if (document.fullscreenElement) {
         try {
-          (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
+          const kb = (navigator as any).keyboard;
+          if (kb?.lock) {
+            kb.lock(['Escape', 'Tab', 'AltLeft', 'AltRight'])
+              .catch(() => kb.lock(['Escape', 'Tab']))
+              .catch(() => kb.lock(['Escape']))
+              .catch(() => {});
+          }
         } catch {}
       }
     };
@@ -839,16 +845,29 @@ export default function App() {
 
       const isEsc = e.key === 'Escape' || e.keyCode === 27;
       const isF11OrF12 = e.key === 'F11' || e.key === 'F12' || e.keyCode === 122 || e.keyCode === 123;
+      const isAltCombo =
+        e.altKey &&
+        (keyLower === 'tab' ||
+          e.keyCode === 9 ||
+          keyLower === 'f4' ||
+          e.keyCode === 115 ||
+          isEsc ||
+          keyLower === 'arrowleft' ||
+          keyLower === 'arrowright');
+      const isStandaloneAlt = e.key === 'Alt' || e.keyCode === 18;
+      const isTabSwitchShortcut = (e.ctrlKey || e.metaKey) && (keyLower === 'tab' || e.keyCode === 9);
       const isDevTools =
         (mod && e.shiftKey && ['i', 'j', 'c', 'k'].includes(keyLower)) ||
         (mod && keyLower === 'u');
       const isRestrictedAction = mod && ['p', 's', 't', 'n', 'w', 'c', 'v', 'x'].includes(keyLower);
 
-      if (isEsc || isF11OrF12 || isDevTools || isRestrictedAction) {
+      if (isEsc || isF11OrF12 || isAltCombo || isStandaloneAlt || isTabSwitchShortcut || isDevTools || isRestrictedAction) {
         e.preventDefault();
         e.stopPropagation();
-        if (e.type === 'keydown') {
-          const reason = isEsc
+        if (e.type === 'keydown' && !isStandaloneAlt) {
+          const reason = isAltCombo || isTabSwitchShortcut
+            ? 'Alt+Tab / Window switching shortcut blocked during ESE Exam'
+            : isEsc
             ? 'Escape key blocked during ESE Exam'
             : isDevTools || keyLower === 'f12'
             ? `DevTools shortcut blocked (${e.key})`

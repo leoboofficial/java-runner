@@ -223,6 +223,7 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     () => typeof document !== 'undefined' && Boolean(document.fullscreenElement)
   );
+  const [isFocusLost, setIsFocusLost] = useState(false);
   const [isExitingEse, setIsExitingEse] = useState(false);
 
   const latestCodeRef = useRef(code);
@@ -635,7 +636,13 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
       setIsFullscreen(active);
       if (active && isStrictEseStudent) {
         try {
-          (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
+          const kb = (navigator as any).keyboard;
+          if (kb?.lock) {
+            kb.lock(['Escape', 'Tab', 'AltLeft', 'AltRight'])
+              .catch(() => kb.lock(['Escape', 'Tab']))
+              .catch(() => kb.lock(['Escape']))
+              .catch(() => {});
+          }
         } catch {}
       }
       if (!active && !isExitingEseRef.current && (settings.enforceFullscreen || isStrictEseStudent)) {
@@ -645,11 +652,15 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
 
     const handleVisibilityOrBlur = () => {
       if (!isStrictEseStudent && !settings.trackTabSwitches) return;
+      if (isExitingEseRef.current) return;
       if (document.visibilityState === 'hidden' || !document.hasFocus()) {
+        if (isStrictEseStudent) {
+          setIsFocusLost(true);
+        }
         const nowTs = Date.now();
         if (nowTs - lastTabSwitchLogRef.current < 2500) return;
         lastTabSwitchLogRef.current = nowTs;
-        recordViolation('TAB_SWITCH', 'Window focus lost or switched tab during exam', 'high');
+        recordViolation('TAB_SWITCH', 'Window focus lost or Alt+Tab / tab switch detected during exam', 'high');
       }
     };
 
@@ -739,6 +750,7 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
   };
 
   const enterFullscreenLock = () => {
+    setIsFocusLost(false);
     try {
       const docEl = document.documentElement as HTMLElement & {
         webkitRequestFullscreen?: () => Promise<void> | void;
@@ -750,7 +762,13 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
         (req as Promise<void>)
           .then(() => {
             try {
-              (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
+              const kb = (navigator as any).keyboard;
+              if (kb?.lock) {
+                kb.lock(['Escape', 'Tab', 'AltLeft', 'AltRight'])
+                  .catch(() => kb.lock(['Escape', 'Tab']))
+                  .catch(() => kb.lock(['Escape']))
+                  .catch(() => {});
+              }
             } catch {}
           })
           .catch(() => {});
@@ -1025,8 +1043,8 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Mandatory Full-Screen Blocker in ESE Mode if user is outside Full-Screen */}
-      {isStrictEseStudent && !isFullscreen && !isExitingEse && (
+      {/* Mandatory Full-Screen / Focus Blocker in ESE Mode */}
+      {isStrictEseStudent && (!isFullscreen || isFocusLost) && !isExitingEse && (
         <div className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-6">
           <div className="bg-white border border-rose-300 rounded-2xl max-w-md w-full p-6 text-center space-y-4 shadow-2xl">
             <div className="w-12 h-12 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center mx-auto text-rose-600">
@@ -1034,10 +1052,12 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
             </div>
             <div className="space-y-1.5">
               <h3 className="text-lg font-black text-slate-900">
-                Full-Screen Exam Required
+                {isFocusLost ? 'Exam Window Focus Interrupted' : 'Full-Screen Exam Required'}
               </h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Please enter Full-Screen mode to continue your exam.
+                {isFocusLost
+                  ? 'Switching windows or tabs is logged during the exam. Click below to return to Full-Screen Exam.'
+                  : 'Please enter Full-Screen mode to continue your exam.'}
               </p>
             </div>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
@@ -1047,7 +1067,7 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
                 className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-md transition"
               >
                 <Maximize2 className="w-4 h-4" />
-                <span>Enter Full-Screen Exam</span>
+                <span>{isFocusLost ? 'Return to Full-Screen Exam' : 'Enter Full-Screen Exam'}</span>
               </button>
               {canExitEseExam && onExitEseExam && (
                 <button

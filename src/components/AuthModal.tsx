@@ -29,6 +29,20 @@ interface AuthModalProps {
   eseEnabled?: boolean;
 }
 
+const lockEseKeys = () => {
+  try {
+    const kb = (navigator as any).keyboard;
+    if (kb?.lock) {
+      kb.lock(['Escape', 'Tab', 'AltLeft', 'AltRight'])
+        .catch(() => kb.lock(['Escape', 'Tab']))
+        .catch(() => kb.lock(['Escape']))
+        .catch(() => {});
+    }
+  } catch {
+    // Ignore unsupported Keyboard Lock API
+  }
+};
+
 const enterEseFullscreenSync = () => {
   try {
     const docEl = document.documentElement as HTMLElement & {
@@ -42,22 +56,10 @@ const enterEseFullscreenSync = () => {
         ? docEl.webkitRequestFullscreen()
         : docEl.msRequestFullscreen?.();
       if (req && typeof (req as Promise<void>).then === 'function') {
-        (req as Promise<void>)
-          .then(() => {
-            try {
-              (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
-            } catch {
-              // Ignore unsupported Keyboard Lock API
-            }
-          })
-          .catch(() => {});
+        (req as Promise<void>).then(lockEseKeys).catch(() => {});
       }
     } else {
-      try {
-        (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
-      } catch {
-        // Ignore unsupported Keyboard Lock API
-      }
+      lockEseKeys();
     }
   } catch {
     // Ignore fullscreen restriction errors
