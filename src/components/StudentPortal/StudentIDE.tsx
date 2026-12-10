@@ -1034,10 +1034,10 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
             </div>
             <div className="space-y-1.5">
               <h3 className="text-lg font-black text-slate-900">
-                Full-Screen Exam Lock Required
+                Full-Screen Exam Required
               </h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                ESE Practical Exam Mode requires locked Full-Screen mode. Esc, DevTools, right-click, and copy/paste remain disabled until you finish and exit the exam.
+                Please enter Full-Screen mode to continue your exam.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
@@ -1203,7 +1203,9 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
                 <FileCode className="w-4 h-4 text-indigo-600" />
-                Scheduled Questions ({exercises.length})
+                {isEseMode
+                  ? `Assigned Exam ${exercises.length === 1 ? 'Question' : `Questions (${exercises.length})`}`
+                  : `Scheduled Questions (${exercises.length})`}
               </h3>
               <button
                 type="button"
@@ -1326,8 +1328,8 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
         {/* Right Column: Code Editor & Console */}
         <div className="lg:col-span-8 space-y-4">
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs flex flex-col">
-            {/* Program Toggle & Switcher Bar */}
-            {exercises.length > 0 && (
+            {/* Program Toggle & Switcher Bar (hidden in ESE Mode so only mapped questions show without a program dropdown) */}
+            {!isEseMode && exercises.length > 0 && (
               <div className="bg-slate-100/80 px-4 py-2 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider shrink-0">

@@ -257,17 +257,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       </div>
 
       <div className="p-6 space-y-4">
-        {isStudentEseSignIn && (
-          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs space-y-1">
-            <div className="font-bold uppercase tracking-wider text-[11px] text-rose-700">
-              ESE Practical Exam Mode Active
-            </div>
-            <p className="text-rose-800 leading-relaxed">
-              Clicking Sign In launches locked Full-Screen mode automatically. Right-click, Esc, DevTools, Print, Copy/Paste, and new tabs are blocked until you finish and exit the exam.
-            </p>
-          </div>
-        )}
-
         {/* Status Messages */}
         {errorMsg && (
           <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2.5">
@@ -322,11 +311,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             type="submit"
             disabled={isVerifying}
             className={`w-full py-2.5 rounded-xl text-sm font-semibold text-white shadow-md transition flex items-center justify-center gap-2 disabled:opacity-50 ${
-              isFacultyPortal
-                ? 'bg-indigo-600 hover:bg-indigo-700'
-                : isStudentEseSignIn
-                ? 'bg-rose-600 hover:bg-rose-700'
-                : 'bg-emerald-600 hover:bg-emerald-700'
+              isFacultyPortal ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-emerald-600 hover:bg-emerald-700'
             }`}
           >
             {isVerifying ? (
@@ -337,13 +322,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ) : (
               <>
                 <ShieldCheck className="w-4 h-4" />
-                <span>
-                  {isFacultyPortal
-                    ? 'Verify Faculty Access'
-                    : isStudentEseSignIn
-                    ? 'Sign In & Start Full-Screen ESE Exam'
-                    : 'Verify Student Access'}
-                </span>
+                <span>{isFacultyPortal ? 'Verify Faculty Access' : 'Verify Student Access'}</span>
               </>
             )}
           </button>

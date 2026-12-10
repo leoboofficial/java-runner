@@ -187,7 +187,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </h1>
             <p className="text-xs text-slate-500 mt-1">
               {isEseMode
-                ? `${examConfig?.eseTitle || 'End Semester Practical Examination'} — Solve and submit your assigned ESE practical question(s) inside Full-Screen exam lock.`
+                ? `${examConfig?.eseTitle || 'End Semester Practical Examination'} — Solve and submit your assigned ESE practical question(s).`
                 : 'Solve Java lab exercises, test your code against sandbox test cases, and generate official lab records.'}
             </p>
           </div>
