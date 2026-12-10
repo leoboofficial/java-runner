@@ -85,6 +85,15 @@ export interface ExamModeConfig {
   updatedAt?: string;
 }
 
+export interface EseStudentMapping {
+  regNo: string;
+  studentEmail: string;
+  studentName: string;
+  exerciseIds: string[];
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
 export interface User {
   role: UserRole;
   email: string;
@@ -149,6 +158,7 @@ export type ViolationType =
   | 'TAB_SWITCH' 
   | 'FULLSCREEN_EXIT' 
   | 'COPY' 
+  | 'CUT'
   | 'PASTE' 
   | 'DEVTOOLS_ATTEMPT' 
   | 'MULTIPLE_DEVICES';

@@ -10,6 +10,7 @@ import {
   AssessmentType,
   DEFAULT_RUBRIC_CONFIG,
   DynamicRubricConfig,
+  EseStudentMapping,
   ExamModeConfig,
   Exercise,
   FacultyRecord,
@@ -129,6 +130,7 @@ export default function App() {
 
   const [evaluations, setEvaluations] = useState<StudentLabRecordSubmission[]>([]);
   const [loginAudit, setLoginAudit] = useState<LoginAuditRecord[]>([]);
+  const [eseMappings, setEseMappings] = useState<EseStudentMapping[]>([]);
 
   const [examConfig, setExamConfig] = useState<ExamModeConfig>({
     eseEnabled: false,
@@ -174,6 +176,7 @@ export default function App() {
         freshAudit,
         freshExamCfg,
         freshRubrics,
+        freshEseMappings,
       ] = await Promise.all([
         SheetService.fetchActiveExercises(sheetUrl),
         SheetService.fetchFaculty(sheetUrl),
@@ -184,6 +187,7 @@ export default function App() {
         SheetService.fetchLoginAudit(sheetUrl),
         SheetService.fetchExamConfig(sheetUrl),
         SheetService.fetchRubricTemplates(sheetUrl),
+        SheetService.fetchEseMappings(sheetUrl),
       ]);
 
       if (freshExercises !== null) setExercises(freshExercises);
@@ -196,6 +200,9 @@ export default function App() {
       }
       if (freshAudit !== null) {
         setLoginAudit(freshAudit);
+      }
+      if (freshEseMappings !== null) {
+        setEseMappings(freshEseMappings);
       }
       setExamConfig(freshExamCfg);
       setRubricConfig(freshRubrics);
@@ -366,6 +373,30 @@ export default function App() {
       }
     } else {
       showToast(`ESE Practical Mode ${nextConfig.eseEnabled ? 'ENABLED' : 'DISABLED'} locally.`);
+    }
+  };
+
+  // Faculty: Save ESE Student-to-Exercise Mappings
+  const handleSaveEseMappings = async (mappingsToSave: EseStudentMapping[]) => {
+    setEseMappings(mappingsToSave);
+    if (settings.googleSheetsUrl) {
+      const res = await SheetService.saveEseMappings(
+        settings.googleSheetsUrl,
+        mappingsToSave,
+        currentUser.name || currentUser.email || 'Faculty'
+      );
+      if (res.success) {
+        showToast(res.message || `Saved ${mappingsToSave.length} ESE student mapping(s) to Google Sheet!`);
+        const fresh = await SheetService.fetchEseMappings(settings.googleSheetsUrl);
+        if (fresh !== null) setEseMappings(fresh);
+      } else {
+        showToast(
+          res.error || 'Saved locally. Redeploy Apps Script (New version) to sync ESEMappings sheet.',
+          'warn'
+        );
+      }
+    } else {
+      showToast('ESE student mappings saved locally.');
     }
   };
 
@@ -723,11 +754,31 @@ export default function App() {
       showToast(`Logged in as Faculty Admin: ${enrichedUser.name}`);
     } else {
       setCurrentTab('student');
+      if (settings.googleSheetsUrl && settings.googleSheetsUrl.startsWith('http')) {
+        Promise.all([
+          SheetService.fetchExamConfig(settings.googleSheetsUrl),
+          SheetService.fetchActiveExercises(settings.googleSheetsUrl),
+          SheetService.fetchEseMappings(settings.googleSheetsUrl),
+        ]).then(([cfg, exs, maps]) => {
+          setExamConfig(cfg);
+          if (exs !== null) setExercises(exs);
+          if (maps !== null) setEseMappings(maps);
+        });
+      }
       showToast(`Logged in as Student: ${enrichedUser.name} (${enrichedUser.regNo})`);
     }
   };
 
   const handleLogout = () => {
+    try {
+      (navigator as any).keyboard?.unlock?.();
+    } catch {}
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    } catch {}
+
     try {
       const key =
         currentTab === 'coordinator'
@@ -749,6 +800,87 @@ export default function App() {
   };
 
   const isAuthenticated = Boolean(currentUser.email && currentUser.verifiedViaSheet);
+
+  // Strict ESE Exam Browser Lock (Esc, DevTools, Print, New Tab, Copy/Paste, Right-Click)
+  React.useEffect(() => {
+    const isActiveEseStudent =
+      currentTab === 'student' &&
+      isAuthenticated &&
+      currentUser.role === 'STUDENT' &&
+      Boolean(examConfig.eseEnabled);
+
+    if (!isActiveEseStudent) return;
+
+    const lockEscIfFullscreen = () => {
+      if (document.fullscreenElement) {
+        try {
+          (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
+        } catch {}
+      }
+    };
+    lockEscIfFullscreen();
+
+    const notifyBlockedShortcut = (label: string) => {
+      window.dispatchEvent(new CustomEvent('javalab-ese-shortcut-blocked', { detail: { label } }));
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      notifyBlockedShortcut('Right-click context menu blocked');
+    };
+
+    const handleClipboardBlock = (e: ClipboardEvent) => {
+      e.preventDefault();
+    };
+
+    const handleKeyBlock = (e: KeyboardEvent) => {
+      const keyLower = (e.key || '').toLowerCase();
+      const mod = e.ctrlKey || e.metaKey;
+
+      const isEsc = e.key === 'Escape' || e.keyCode === 27;
+      const isF11OrF12 = e.key === 'F11' || e.key === 'F12' || e.keyCode === 122 || e.keyCode === 123;
+      const isDevTools =
+        (mod && e.shiftKey && ['i', 'j', 'c', 'k'].includes(keyLower)) ||
+        (mod && keyLower === 'u');
+      const isRestrictedAction = mod && ['p', 's', 't', 'n', 'w', 'c', 'v', 'x'].includes(keyLower);
+
+      if (isEsc || isF11OrF12 || isDevTools || isRestrictedAction) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.type === 'keydown') {
+          const reason = isEsc
+            ? 'Escape key blocked during ESE Exam'
+            : isDevTools || keyLower === 'f12'
+            ? `DevTools shortcut blocked (${e.key})`
+            : isRestrictedAction
+            ? `Restricted shortcut blocked (Ctrl/Cmd+${keyLower.toUpperCase()})`
+            : `Function key blocked (${e.key})`;
+          notifyBlockedShortcut(reason);
+        }
+      }
+    };
+
+    document.addEventListener('fullscreenchange', lockEscIfFullscreen);
+    document.addEventListener('contextmenu', handleContextMenu, true);
+    document.addEventListener('copy', handleClipboardBlock, true);
+    document.addEventListener('cut', handleClipboardBlock, true);
+    document.addEventListener('paste', handleClipboardBlock, true);
+    window.addEventListener('keydown', handleKeyBlock, true);
+    window.addEventListener('keyup', handleKeyBlock, true);
+
+    return () => {
+      document.removeEventListener('fullscreenchange', lockEscIfFullscreen);
+      document.removeEventListener('contextmenu', handleContextMenu, true);
+      document.removeEventListener('copy', handleClipboardBlock, true);
+      document.removeEventListener('cut', handleClipboardBlock, true);
+      document.removeEventListener('paste', handleClipboardBlock, true);
+      window.removeEventListener('keydown', handleKeyBlock, true);
+      window.removeEventListener('keyup', handleKeyBlock, true);
+      try {
+        (navigator as any).keyboard?.unlock?.();
+      } catch {}
+    };
+  }, [currentTab, isAuthenticated, currentUser.role, examConfig.eseEnabled]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans antialiased selection:bg-indigo-600 selection:text-white">
@@ -813,6 +945,7 @@ export default function App() {
             studentsList={students}
             googleSheetsUrl={settings.googleSheetsUrl}
             portalRole={currentTab}
+            eseEnabled={examConfig.eseEnabled}
           />
         ) : (
           <>
@@ -827,8 +960,10 @@ export default function App() {
                 loginAudit={loginAudit}
                 examConfig={examConfig}
                 rubricConfig={rubricConfig}
+                eseMappings={eseMappings}
                 onSaveExamConfig={handleSaveExamConfig}
                 onSaveRubricConfig={handleSaveRubricConfig}
+                onSaveEseMappings={handleSaveEseMappings}
                 onSaveExercise={handleSaveExercise}
                 onAddStudent={handleAddStudent}
                 onSaveEvaluation={handleSaveEvaluation}
@@ -846,8 +981,11 @@ export default function App() {
                 violations={violations}
                 evaluations={evaluations}
                 examConfig={examConfig}
+                eseMappings={eseMappings}
                 onSubmitCode={handleSubmitCode}
                 onSubmitLabRecord={handleSubmitLabRecord}
+                onExitEseExam={handleLogout}
+                onRefreshAssignment={() => syncAllFromSheets(settings.googleSheetsUrl)}
                 settings={settings}
               />
             )}
@@ -899,6 +1037,7 @@ export default function App() {
           studentsList={students}
           googleSheetsUrl={settings.googleSheetsUrl}
           portalRole={currentTab}
+          eseEnabled={examConfig.eseEnabled}
         />
       )}
 

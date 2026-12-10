@@ -20,6 +20,8 @@ import {
   ChevronRight,
   Cloud,
   RefreshCw,
+  LogOut,
+  Lock,
 } from 'lucide-react';
 import { JavaRunnerService } from '../../services/javaRunner';
 import { SheetService } from '../../services/sheetService';
@@ -31,6 +33,8 @@ interface StudentIDEProps {
   onSubmitCode: (submission: Submission, localViolations: Violation[]) => void;
   settings: SystemSettings;
   preselectedExerciseId?: string | null;
+  isEseMode?: boolean;
+  onExitEseExam?: () => void;
 }
 
 interface CachedExerciseResults {
@@ -52,7 +56,11 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
   onSubmitCode,
   settings,
   preselectedExerciseId,
+  isEseMode = false,
+  onExitEseExam,
 }) => {
+  const isStrictEseStudent = Boolean(isEseMode && currentUser.role === 'STUDENT');
+  const isCopyPasteBlocked = Boolean(settings.blockCopyPaste || isStrictEseStudent);
   const now = Date.now();
   const activeExercises = exercises.filter((ex) => {
     const open = new Date(ex.openTime).getTime();
@@ -212,7 +220,10 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
 
   const [localViolations, setLocalViolations] = useState<Violation[]>([]);
   const [recentViolationWarning, setRecentViolationWarning] = useState<string | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement)
+  );
+  const [isExitingEse, setIsExitingEse] = useState(false);
 
   const latestCodeRef = useRef(code);
   latestCodeRef.current = code;
@@ -224,6 +235,9 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
   savedTimeByExRef.current = savedTimeByEx;
   const hasUserEditedRef = useRef<Record<string, boolean>>({});
   const lastCloudCodeRef = useRef<Record<string, string>>({});
+  const isExitingEseRef = useRef(false);
+  const lastTabSwitchLogRef = useRef(0);
+  const lastShortcutLogRef = useRef(0);
 
   // Sync a single exercise's code to Google Sheets Drafts tab (+ local cache mirror)
   const syncExerciseDraftToSheet = async (
@@ -595,7 +609,7 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
   useEffect(() => {
     const recordViolation = (type: Violation['type'], details: string, severity: 'low' | 'medium' | 'high' = 'medium') => {
       const newVio: Violation = {
-        id: 'VIO_LOC_' + Date.now(),
+        id: 'VIO_LOC_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
         timestamp: new Date().toLocaleTimeString(),
         studentEmail: currentUser.email,
         personalEmail: currentUser.personalEmail || getSavedPersonalEmail() || '',
@@ -619,50 +633,159 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
     const handleFullscreenChange = () => {
       const active = Boolean(document.fullscreenElement);
       setIsFullscreen(active);
-      if (!active && settings.enforceFullscreen) {
-        recordViolation('FULLSCREEN_EXIT', 'Exited mandatory exam fullscreen mode', 'medium');
+      if (active && isStrictEseStudent) {
+        try {
+          (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
+        } catch {}
+      }
+      if (!active && !isExitingEseRef.current && (settings.enforceFullscreen || isStrictEseStudent)) {
+        recordViolation('FULLSCREEN_EXIT', 'Exited mandatory exam fullscreen mode', isStrictEseStudent ? 'high' : 'medium');
       }
     };
 
+    const handleVisibilityOrBlur = () => {
+      if (!isStrictEseStudent && !settings.trackTabSwitches) return;
+      if (document.visibilityState === 'hidden' || !document.hasFocus()) {
+        const nowTs = Date.now();
+        if (nowTs - lastTabSwitchLogRef.current < 2500) return;
+        lastTabSwitchLogRef.current = nowTs;
+        recordViolation('TAB_SWITCH', 'Window focus lost or switched tab during exam', 'high');
+      }
+    };
+
+    const handleBlockedShortcutEvent = (ev: Event) => {
+      if (!isStrictEseStudent) return;
+      const custom = ev as CustomEvent<{ label?: string }>;
+      const nowTs = Date.now();
+      if (nowTs - lastShortcutLogRef.current < 1500) return;
+      lastShortcutLogRef.current = nowTs;
+      recordViolation(
+        'DEVTOOLS_ATTEMPT',
+        custom.detail?.label || 'Restricted browser shortcut blocked in ESE Exam mode',
+        'high'
+      );
+    };
+
     document.addEventListener('fullscreenchange', handleFullscreenChange);
+    if (isStrictEseStudent || settings.trackTabSwitches) {
+      document.addEventListener('visibilitychange', handleVisibilityOrBlur);
+      window.addEventListener('blur', handleVisibilityOrBlur);
+    }
+    if (isStrictEseStudent) {
+      window.addEventListener('javalab-ese-shortcut-blocked', handleBlockedShortcutEvent);
+    }
+
     return () => {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('visibilitychange', handleVisibilityOrBlur);
+      window.removeEventListener('blur', handleVisibilityOrBlur);
+      window.removeEventListener('javalab-ese-shortcut-blocked', handleBlockedShortcutEvent);
     };
-  }, [selectedEx, currentUser, settings]);
+  }, [selectedEx, currentUser, settings, isStrictEseStudent]);
+
+  const recordClipboardViolation = (type: 'PASTE' | 'COPY' | 'CUT', details: string, warning: string) => {
+    const newVio: Violation = {
+      id: 'VIO_LOC_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      timestamp: new Date().toLocaleTimeString(),
+      studentEmail: currentUser.email,
+      personalEmail: currentUser.personalEmail || getSavedPersonalEmail() || '',
+      deviceId: currentUser.deviceId || getOrCreateDeviceId(),
+      regNo: currentUser.regNo || 'STUDENT',
+      studentName: currentUser.name,
+      exerciseId: selectedEx?.id || 'EX_GENERAL',
+      exerciseTitle: selectedEx?.title || 'General Exam',
+      type,
+      details,
+      severity: 'high',
+    };
+    setLocalViolations((prev) => [newVio, ...prev]);
+    setRecentViolationWarning(warning);
+    setActiveConsoleTab('violations');
+  };
 
   const handleCodePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (settings.blockCopyPaste) {
+    if (isCopyPasteBlocked) {
       e.preventDefault();
       const pastedData = e.clipboardData.getData('text');
       const snippet = pastedData.slice(0, 30).replace(/\n/g, ' ');
-      const newVio: Violation = {
-        id: 'VIO_LOC_' + Date.now(),
-        timestamp: new Date().toLocaleTimeString(),
-        studentEmail: currentUser.email,
-        personalEmail: currentUser.personalEmail || getSavedPersonalEmail() || '',
-        deviceId: currentUser.deviceId || getOrCreateDeviceId(),
-        regNo: currentUser.regNo || 'STUDENT',
-        studentName: currentUser.name,
-        exerciseId: selectedEx?.id || 'EX_GENERAL',
-        exerciseTitle: selectedEx?.title || 'General Exam',
-        type: 'PASTE',
-        details: `Clipboard paste intercepted (${pastedData.length} chars: "${snippet}...")`,
-        severity: 'high',
-      };
-      setLocalViolations((prev) => [newVio, ...prev]);
-      setRecentViolationWarning('Paste Action Blocked: Direct code pasting is restricted during this lab assessment!');
-      setActiveConsoleTab('violations');
+      recordClipboardViolation(
+        'PASTE',
+        `Clipboard paste intercepted (${pastedData.length} chars: "${snippet}...")`,
+        'Paste Action Blocked: Direct code pasting is restricted during this assessment!'
+      );
     }
   };
 
+  const handleCodeCopy = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (isCopyPasteBlocked) {
+      e.preventDefault();
+      recordClipboardViolation(
+        'COPY',
+        'Attempted to copy code from exam editor',
+        'Copy Action Blocked: Copying code is restricted during this assessment!'
+      );
+    }
+  };
+
+  const handleCodeCut = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (isCopyPasteBlocked) {
+      e.preventDefault();
+      recordClipboardViolation(
+        'CUT',
+        'Attempted to cut code from exam editor',
+        'Cut Action Blocked: Cutting code is restricted during this assessment!'
+      );
+    }
+  };
+
+  const enterFullscreenLock = () => {
+    try {
+      const docEl = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      const req = docEl.requestFullscreen
+        ? docEl.requestFullscreen()
+        : docEl.webkitRequestFullscreen?.();
+      if (req && typeof (req as Promise<void>).then === 'function') {
+        (req as Promise<void>)
+          .then(() => {
+            try {
+              (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
+            } catch {}
+          })
+          .catch(() => {});
+      }
+    } catch {}
+  };
+
   const toggleFullscreen = () => {
+    if (isStrictEseStudent) {
+      if (!document.fullscreenElement) {
+        enterFullscreenLock();
+      }
+      return;
+    }
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
+      enterFullscreenLock();
     } else {
       if (document.exitFullscreen) {
         document.exitFullscreen().catch(() => {});
       }
     }
+  };
+
+  const handleFinishAndExitExam = () => {
+    isExitingEseRef.current = true;
+    setIsExitingEse(true);
+    try {
+      (navigator as any).keyboard?.unlock?.();
+    } catch {}
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    } catch {}
+    onExitEseExam?.();
   };
 
   const handleRunPublic = async () => {
@@ -878,14 +1001,85 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
 
   const currentSavedTime = selectedEx ? savedTimeByEx[selectedEx.id] : undefined;
 
+  const hasPassedAnyTest = Boolean(
+    officialStatus === 'ALL TEST CASES PASSED' ||
+      publicTestResult?.passed ||
+      privateTestResult?.passed ||
+      exercises.some((ex) => {
+        const r = resultsByEx[ex.id];
+        return (
+          r?.officialStatus === 'ALL TEST CASES PASSED' ||
+          r?.publicTestResult?.passed ||
+          r?.privateTestResult?.passed
+        );
+      })
+  );
+  const hasSubmittedExam = Boolean(officialStatus);
+  const canExitEseExam = Boolean(isStrictEseStudent && (hasPassedAnyTest || hasSubmittedExam));
+  const latestEseOutput =
+    customOutputText ||
+    publicTestResult?.actualOutput ||
+    publicTestResult?.log ||
+    privateTestResult?.log ||
+    '';
+
   return (
     <div className="space-y-4">
+      {/* Mandatory Full-Screen Blocker in ESE Mode if user is outside Full-Screen */}
+      {isStrictEseStudent && !isFullscreen && !isExitingEse && (
+        <div className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-6">
+          <div className="bg-white border border-rose-300 rounded-2xl max-w-md w-full p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-12 h-12 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center mx-auto text-rose-600">
+              <Lock className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-black text-slate-900">
+                Full-Screen Exam Lock Required
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                ESE Practical Exam Mode requires locked Full-Screen mode. Esc, DevTools, right-click, and copy/paste remain disabled until you finish and exit the exam.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={enterFullscreenLock}
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-md transition"
+              >
+                <Maximize2 className="w-4 h-4" />
+                <span>Enter Full-Screen Exam</span>
+              </button>
+              {canExitEseExam && onExitEseExam && (
+                <button
+                  type="button"
+                  onClick={handleFinishAndExitExam}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-md transition"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Exit Exam</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Proctoring HUD Banner */}
       <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-700">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            Proctoring Guard Active
+          <div
+            className={`flex items-center gap-2 px-2.5 py-1 rounded-lg border text-xs font-semibold ${
+              isStrictEseStudent
+                ? 'bg-rose-50 border-rose-200 text-rose-700'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full animate-pulse ${
+                isStrictEseStudent ? 'bg-rose-500' : 'bg-emerald-500'
+              }`}
+            ></span>
+            {isStrictEseStudent ? 'ESE Exam Lock Active' : 'Proctoring Guard Active'}
           </div>
           <div className="text-xs text-slate-600 hidden sm:flex items-center gap-4">
             <span className="flex items-center gap-1.5">
@@ -895,7 +1089,7 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
             </span>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div
             onClick={() => setActiveConsoleTab('violations')}
             className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${
@@ -908,19 +1102,86 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
             <span>Violations Logged: {localViolations.length}</span>
           </div>
 
-          <button
-            onClick={toggleFullscreen}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition border ${
-              isFullscreen
-                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-            }`}
-          >
-            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span>{isFullscreen ? 'Exit Fullscreen' : 'Lock Fullscreen Exam'}</span>
-          </button>
+          {isStrictEseStudent ? (
+            <>
+              {isFullscreen ? (
+                <div className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Full-Screen Locked</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={enterFullscreenLock}
+                  className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white border border-rose-600 transition"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Re-Enter Full-Screen</span>
+                </button>
+              )}
+
+              {canExitEseExam && onExitEseExam && (
+                <button
+                  type="button"
+                  onClick={handleFinishAndExitExam}
+                  className="flex items-center gap-1.5 px-3.5 py-1 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-600 shadow-xs transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Exit Exam</span>
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              onClick={toggleFullscreen}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition border ${
+                isFullscreen
+                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+              }`}
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span>{isFullscreen ? 'Exit Fullscreen' : 'Lock Fullscreen Exam'}</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* ESE Output & Exit Exam Banner once student passes test cases or submits exam */}
+      {canExitEseExam && (
+        <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div className="space-y-1.5 flex-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span className="text-xs font-black text-emerald-900 uppercase tracking-wide">
+                {officialStatus === 'ALL TEST CASES PASSED'
+                  ? 'Exam Test Cases Passed & Submitted'
+                  : hasPassedAnyTest
+                  ? 'Test Case Passed — Ready to Finish'
+                  : `Exam Submitted (${officialStatus})`}
+              </span>
+            </div>
+            {latestEseOutput && (
+              <div className="bg-slate-900 text-emerald-300 rounded-xl p-3 font-mono text-[11px] max-h-32 overflow-y-auto border border-emerald-700/40">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-sans mb-1">
+                  Execution Output:
+                </div>
+                <pre className="whitespace-pre-wrap break-words">{latestEseOutput}</pre>
+              </div>
+            )}
+          </div>
+          {onExitEseExam && (
+            <button
+              type="button"
+              onClick={handleFinishAndExitExam}
+              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-2 shadow-md transition shrink-0"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Finish &amp; Exit Exam</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {recentViolationWarning && (
         <div className="bg-rose-50 border border-rose-300 text-rose-800 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between shadow-lg animate-bounce">
@@ -1219,6 +1480,8 @@ export const StudentIDE: React.FC<StudentIDEProps> = ({
                 value={code}
                 onChange={(e) => handleCodeChange(e.target.value)}
                 onPaste={handleCodePaste}
+                onCopy={handleCodeCopy}
+                onCut={handleCodeCut}
                 rows={16}
                 spellCheck={false}
                 placeholder="public class Main { public static void main(String[] args) { ... } }"

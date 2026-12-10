@@ -2,6 +2,7 @@ import {
   AssessmentType,
   DEFAULT_RUBRIC_CONFIG,
   DynamicRubricConfig,
+  EseStudentMapping,
   ExamModeConfig,
   Exercise,
   FacultyRecord,
@@ -919,5 +920,48 @@ export class SheetService {
       // Ignore if Apps Script is older version or unreachable
     }
     return null;
+  }
+
+  /**
+   * Fetch student-to-ESE-exercise mappings from Google Sheet ESEMappings tab
+   */
+  static async fetchEseMappings(sheetUrl: string): Promise<EseStudentMapping[] | null> {
+    if (!sheetUrl || !sheetUrl.startsWith('http')) return null;
+    try {
+      const url = `${sheetUrl}${sheetUrl.includes('?') ? '&' : '?'}action=getEseMappings&t=${Date.now()}`;
+      const response = await fetch(url, { cache: 'no-store' });
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data)) {
+          return data.map((item: any) => ({
+            regNo: String(item.regNo || '').trim().toUpperCase(),
+            studentEmail: String(item.studentEmail || '').trim().toLowerCase(),
+            studentName: String(item.studentName || '').trim(),
+            exerciseIds: Array.isArray(item.exerciseIds)
+              ? item.exerciseIds.map((x: any) => String(x || '').trim()).filter(Boolean)
+              : [],
+            updatedBy: String(item.updatedBy || ''),
+            updatedAt: String(item.updatedAt || ''),
+          }));
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to fetch ESE mappings from Google Sheets:', err);
+    }
+    return null;
+  }
+
+  /**
+   * Faculty: Save student-to-ESE-exercise mappings to Google Sheet ESEMappings tab
+   */
+  static async saveEseMappings(
+    sheetUrl: string,
+    mappings: EseStudentMapping[],
+    updatedBy?: string
+  ): Promise<{ success: boolean; count?: number; message?: string; error?: string }> {
+    return SheetService.callAppsScriptAction(sheetUrl, 'saveEseMappings', {
+      mappings,
+      updatedBy: updatedBy || 'Faculty Admin',
+    });
   }
 }

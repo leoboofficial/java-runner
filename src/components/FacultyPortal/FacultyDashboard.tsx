@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   AssessmentType,
   DynamicRubricConfig,
+  EseStudentMapping,
   ExamModeConfig,
   Exercise,
   Submission,
@@ -16,6 +17,7 @@ import { AntiCheatingCenter } from './AntiCheatingCenter';
 import { SubmissionsHub } from './SubmissionsHub';
 import { StudentRoster } from './StudentRoster';
 import { LabRecordEvaluations } from './LabRecordEvaluations';
+import { EseMappingPanel } from './EseMappingPanel';
 import {
   Calendar,
   ShieldAlert,
@@ -39,7 +41,9 @@ interface FacultyDashboardProps {
   loginAudit?: LoginAuditRecord[];
   examConfig: ExamModeConfig;
   rubricConfig: DynamicRubricConfig;
+  eseMappings?: EseStudentMapping[];
   onSaveExamConfig: (config: ExamModeConfig) => Promise<void> | void;
+  onSaveEseMappings?: (mappings: EseStudentMapping[]) => Promise<void> | void;
   onSaveRubricConfig: (config: DynamicRubricConfig) => Promise<void> | void;
   onSaveExercise: (exercise: Exercise) => void;
   onAddStudent: (student: StudentRecord) => void;
@@ -58,7 +62,9 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
   loginAudit = [],
   examConfig,
   rubricConfig,
+  eseMappings = [],
   onSaveExamConfig,
+  onSaveEseMappings,
   onSaveRubricConfig,
   onSaveExercise,
   onAddStudent,
@@ -270,6 +276,18 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
             </button>
           </div>
         </div>
+
+        {/* ESE Student-to-Question Mapping Panel (Visible whenever ESE Mode is ON from Sheet) */}
+        {examConfig.eseEnabled && onSaveEseMappings && (
+          <EseMappingPanel
+            students={students}
+            exercises={exercises}
+            eseMappings={eseMappings}
+            onSaveMappings={onSaveEseMappings}
+            onRefreshFromSheet={onRefreshExercises}
+            onOpenExercisesTab={() => setActiveSubTab('exercises')}
+          />
+        )}
 
         {/* Top 5 KPI Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mt-6">

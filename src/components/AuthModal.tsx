@@ -26,7 +26,58 @@ interface AuthModalProps {
   googleSheetsUrl?: string;
   portalRole?: 'faculty' | 'student';
   inline?: boolean;
+  eseEnabled?: boolean;
 }
+
+const enterEseFullscreenSync = () => {
+  try {
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+      msRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (!document.fullscreenElement) {
+      const req = docEl.requestFullscreen
+        ? docEl.requestFullscreen()
+        : docEl.webkitRequestFullscreen
+        ? docEl.webkitRequestFullscreen()
+        : docEl.msRequestFullscreen?.();
+      if (req && typeof (req as Promise<void>).then === 'function') {
+        (req as Promise<void>)
+          .then(() => {
+            try {
+              (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
+            } catch {
+              // Ignore unsupported Keyboard Lock API
+            }
+          })
+          .catch(() => {});
+      }
+    } else {
+      try {
+        (navigator as any).keyboard?.lock?.(['Escape'])?.catch?.(() => {});
+      } catch {
+        // Ignore unsupported Keyboard Lock API
+      }
+    }
+  } catch {
+    // Ignore fullscreen restriction errors
+  }
+};
+
+const exitEseFullscreenSafe = () => {
+  try {
+    (navigator as any).keyboard?.unlock?.();
+  } catch {
+    // Ignore unlock errors
+  }
+  try {
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  } catch {
+    // Ignore exit fullscreen errors
+  }
+};
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
@@ -36,8 +87,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   googleSheetsUrl,
   portalRole,
   inline = false,
+  eseEnabled = false,
 }) => {
   const isFacultyPortal = portalRole === 'faculty' || (!portalRole && currentUser.role === 'FACULTY');
+  const isStudentEseSignIn = !isFacultyPortal && Boolean(eseEnabled);
 
   const [emailInput, setEmailInput] = useState(currentUser.verifiedViaSheet ? currentUser.email : '');
   const [regNoInput, setRegNoInput] = useState(currentUser.verifiedViaSheet ? currentUser.regNo || '' : '');
@@ -84,6 +137,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         'Google Apps Script URL (VITE_APPS_SCRIPT_URL) is not configured. Configure it in .env or GitHub Actions Variables.'
       );
       return;
+    }
+
+    // Trigger Full-Screen synchronously inside the Sign In user gesture in ESE Exam Mode
+    if (isStudentEseSignIn) {
+      enterEseFullscreenSync();
     }
 
     setIsVerifying(true);
@@ -146,6 +204,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
+      if (isStudentEseSignIn) {
+        exitEseFullscreenSafe();
+      }
       setErrorMsg(
         result?.error ||
           (isFacultyPortal
@@ -153,6 +214,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             : `Access Denied: "${cleanEmail}" and "${cleanRegNo}" did not match any record in the Students Google Sheet tab.`)
       );
     } catch (err: any) {
+      if (isStudentEseSignIn) {
+        exitEseFullscreenSafe();
+      }
       setErrorMsg(err.message || 'Error occurred while verifying with Google Sheets.');
     } finally {
       setIsVerifying(false);
@@ -193,6 +257,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       </div>
 
       <div className="p-6 space-y-4">
+        {isStudentEseSignIn && (
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs space-y-1">
+            <div className="font-bold uppercase tracking-wider text-[11px] text-rose-700">
+              ESE Practical Exam Mode Active
+            </div>
+            <p className="text-rose-800 leading-relaxed">
+              Clicking Sign In launches locked Full-Screen mode automatically. Right-click, Esc, DevTools, Print, Copy/Paste, and new tabs are blocked until you finish and exit the exam.
+            </p>
+          </div>
+        )}
+
         {/* Status Messages */}
         {errorMsg && (
           <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2.5">
@@ -247,7 +322,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             type="submit"
             disabled={isVerifying}
             className={`w-full py-2.5 rounded-xl text-sm font-semibold text-white shadow-md transition flex items-center justify-center gap-2 disabled:opacity-50 ${
-              isFacultyPortal ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-emerald-600 hover:bg-emerald-700'
+              isFacultyPortal
+                ? 'bg-indigo-600 hover:bg-indigo-700'
+                : isStudentEseSignIn
+                ? 'bg-rose-600 hover:bg-rose-700'
+                : 'bg-emerald-600 hover:bg-emerald-700'
             }`}
           >
             {isVerifying ? (
@@ -258,7 +337,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ) : (
               <>
                 <ShieldCheck className="w-4 h-4" />
-                <span>{isFacultyPortal ? 'Verify Faculty Access' : 'Verify Student Access'}</span>
+                <span>
+                  {isFacultyPortal
+                    ? 'Verify Faculty Access'
+                    : isStudentEseSignIn
+                    ? 'Sign In & Start Full-Screen ESE Exam'
+                    : 'Verify Student Access'}
+                </span>
               </>
             )}
           </button>

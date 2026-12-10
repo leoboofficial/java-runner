@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import {
+  EseStudentMapping,
   ExamModeConfig,
   Exercise,
   StudentRecord,
@@ -10,7 +11,7 @@ import {
   StudentLabRecordSubmission,
 } from '../../types';
 import { StudentIDE } from './StudentIDE';
-import { Printer, Award } from 'lucide-react';
+import { Printer, Award, RefreshCw, LogOut, Lock } from 'lucide-react';
 import { LabRecordModal } from './LabRecordModal';
 
 interface StudentDashboardProps {
@@ -21,8 +22,11 @@ interface StudentDashboardProps {
   violations?: Violation[];
   evaluations?: StudentLabRecordSubmission[];
   examConfig?: ExamModeConfig;
+  eseMappings?: EseStudentMapping[];
   onSubmitCode: (submission: Submission, localViolations: Violation[]) => void;
   onSubmitLabRecord?: (record: StudentLabRecordSubmission) => void;
+  onExitEseExam?: () => void;
+  onRefreshAssignment?: () => Promise<any> | void;
   settings: SystemSettings;
 }
 
@@ -33,22 +37,50 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   violations = [],
   evaluations = [],
   examConfig,
+  eseMappings = [],
   onSubmitCode,
   onSubmitLabRecord,
+  onExitEseExam,
+  onRefreshAssignment,
   settings,
 }) => {
   const [selectedExerciseId] = useState<string | null>(null);
   const [showRecordModal, setShowRecordModal] = useState(false);
+  const [isRefreshingEse, setIsRefreshingEse] = useState(false);
 
   const isEseMode = Boolean(examConfig?.eseEnabled);
 
-  // When ESE Mode is ON, students see ONLY ESE Practical questions; otherwise only LAB exercises
+  const assignedEseIds = useMemo(() => {
+    if (!isEseMode || currentUser.role === 'FACULTY') return null;
+    const reg = (currentUser.regNo || '').trim().toUpperCase();
+    const email = (currentUser.email || '').trim().toLowerCase();
+    const matched = new Set<string>();
+    (eseMappings || []).forEach((m) => {
+      const mReg = (m.regNo || '').trim().toUpperCase();
+      const mEmail = (m.studentEmail || '').trim().toLowerCase();
+      if ((reg && mReg === reg) || (email && mEmail === email)) {
+        (m.exerciseIds || []).forEach((id) => {
+          const clean = String(id || '').trim();
+          if (clean) matched.add(clean);
+        });
+      }
+    });
+    return matched;
+  }, [isEseMode, eseMappings, currentUser.role, currentUser.regNo, currentUser.email]);
+
+  // When ESE Mode is ON: students see ONLY their mapped ESE Practical question(s); faculty preview sees all ESE questions.
+  // When ESE Mode is OFF: only normal LAB exercises are shown.
   const visibleExercises = useMemo(() => {
     return exercises.filter((ex) => {
       const exType = ex.assessmentType === 'ESE' ? 'ESE' : 'LAB';
-      return isEseMode ? exType === 'ESE' : exType === 'LAB';
+      if (!isEseMode) {
+        return exType === 'LAB';
+      }
+      if (exType !== 'ESE') return false;
+      if (currentUser.role === 'FACULTY') return true;
+      return Boolean(assignedEseIds && assignedEseIds.has(ex.id));
     });
-  }, [exercises, isEseMode]);
+  }, [exercises, isEseMode, currentUser.role, assignedEseIds]);
 
   const visibleExerciseIds = useMemo(
     () => new Set(visibleExercises.map((e) => e.id)),
@@ -77,7 +109,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       if (!matchesUser) return false;
       const subType = s.assessmentType === 'ESE' ? 'ESE' : 'LAB';
       if (isEseMode) {
-        return subType === 'ESE' || visibleExerciseIds.has(s.exerciseId);
+        return subType === 'ESE' && visibleExerciseIds.has(s.exerciseId);
       }
       return subType === 'LAB';
     });
@@ -113,6 +145,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     [submissions]
   );
 
+  const handleRefreshEse = async () => {
+    if (!onRefreshAssignment) return;
+    setIsRefreshingEse(true);
+    try {
+      await onRefreshAssignment();
+    } finally {
+      setIsRefreshingEse(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Student Overview Strip */}
@@ -145,12 +187,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </h1>
             <p className="text-xs text-slate-500 mt-1">
               {isEseMode
-                ? `${examConfig?.eseTitle || 'End Semester Practical Examination'} — Solve and submit your assigned ESE practical question(s).`
+                ? `${examConfig?.eseTitle || 'End Semester Practical Examination'} — Solve and submit your assigned ESE practical question(s) inside Full-Screen exam lock.`
                 : 'Solve Java lab exercises, test your code against sandbox test cases, and generate official lab records.'}
             </p>
           </div>
 
-          {/* Quick Metrics & Generate Record Action */}
+          {/* Quick Metrics & Generate Record Action (Lab Record PDF completely hidden in ESE mode) */}
           <div className="flex flex-wrap items-center gap-3">
             {!isEseMode && (
               <>
@@ -217,16 +259,61 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         </div>
       </div>
 
-      {/* Main IDE Workspace (Same familiar IDE for both Lab & ESE) */}
-      <div>
-        <StudentIDE
-          currentUser={currentUser}
-          exercises={visibleExercises}
-          onSubmitCode={onSubmitCode}
-          settings={settings}
-          preselectedExerciseId={selectedExerciseId}
-        />
-      </div>
+      {/* Main Workspace: if ESE Mode has no mapped questions yet for this student, show clear waiting card */}
+      {isEseMode && currentUser.role === 'STUDENT' && visibleExercises.length === 0 ? (
+        <div className="bg-white border border-rose-200 rounded-2xl p-8 text-center max-w-2xl mx-auto shadow-sm space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center mx-auto text-rose-600">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-black text-slate-900">
+              No ESE Practical Question Assigned Yet
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed max-w-md mx-auto">
+              ESE Practical Exam Mode is active, and regular Lab exercises are hidden. Please wait for your faculty invigilator to map an ESE question to{' '}
+              <span className="font-mono font-bold text-slate-900">
+                {currentUser.regNo || currentUser.email}
+              </span>
+              , then click Refresh Assignment.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            {onRefreshAssignment && (
+              <button
+                type="button"
+                onClick={handleRefreshEse}
+                disabled={isRefreshingEse}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-2 transition shadow-xs disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingEse ? 'animate-spin' : ''}`} />
+                <span>{isRefreshingEse ? 'Checking Sheet...' : 'Refresh Assignment'}</span>
+              </button>
+            )}
+            {onExitEseExam && (
+              <button
+                type="button"
+                onClick={onExitEseExam}
+                className="px-4 py-2 rounded-xl bg-white hover:bg-rose-50 border border-slate-300 hover:border-rose-300 text-slate-700 hover:text-rose-700 text-xs font-bold flex items-center gap-2 transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Exit Exam</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div>
+          <StudentIDE
+            currentUser={currentUser}
+            exercises={visibleExercises}
+            onSubmitCode={onSubmitCode}
+            settings={settings}
+            preselectedExerciseId={selectedExerciseId}
+            isEseMode={isEseMode}
+            onExitEseExam={onExitEseExam}
+          />
+        </div>
+      )}
 
       {/* Official Lab Record Generator Modal (Only in regular Lab mode) */}
       {!isEseMode && (
