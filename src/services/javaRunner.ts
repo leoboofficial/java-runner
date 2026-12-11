@@ -442,15 +442,16 @@ export class JavaRunnerService {
     let code = javaCode.replace(/\/\*[\s\S]*?\*\/|([^\\:]|^)\/\/.*$/gm, '$1');
 
     const controlKeywords = new Set(['if', 'for', 'while', 'switch', 'try', 'catch', 'else', 'finally', 'class', 'interface', 'enum', 'do']);
-    const classDeclRegex = /\b(?:(public|private|protected)\s+)?(?:class\s+)?([A-Z][a-zA-Z0-9_$]*)\s*\{/g;
+    const classDeclRegex = /\b(?:(public|private|protected)\s+)?class\s+([A-Z][a-zA-Z0-9_$]*)\s*(?:\([^)]*\))?(?:\s+extends\s+([A-Z][a-zA-Z0-9_$]*))?\s*\{/g;
 
     let match: RegExpExecArray | null;
     const classesJs: string[] = [];
 
     while ((match = classDeclRegex.exec(code)) !== null) {
-      const name = match[2];
-      if (controlKeywords.has(name.toLowerCase())) continue;
-      if (name === 'Main') continue;
+      const className = match[2];
+      const extendsClass = match[3] ? ` extends ${match[3]}` : '';
+      if (controlKeywords.has(className.toLowerCase())) continue;
+      if (className === 'Main') continue;
 
       const openBraceIdx = match.index + match[0].length - 1;
       const closeBraceIdx = this.findMatchingDelimiter(code, openBraceIdx, '{', '}');
@@ -458,28 +459,68 @@ export class JavaRunnerService {
 
       const rawClassBody = code.slice(openBraceIdx + 1, closeBraceIdx);
       const fieldLines: string[] = [];
-      const methodLines: string[] = [];
+      const methodDefs: string[] = [];
+      let customConstructor = '';
 
-      const lines = rawClassBody.split(';');
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const fieldMatch = trimmed.match(
-          /^(?:public|private|protected|static|final|\s)*\s*(?:int|double|float|long|short|byte|boolean|char|String)\s+([a-zA-Z0-9_$]+)(?:\s*=\s*(.+))?$/
-        );
-        if (fieldMatch && !trimmed.includes('(')) {
-          const fieldName = fieldMatch[1];
-          const initVal = fieldMatch[2] !== undefined ? fieldMatch[2] : 'null';
-          fieldLines.push(`this.${fieldName} = ${initVal};`);
+      let bodyPos = 0;
+      while (bodyPos < rawClassBody.length) {
+        while (bodyPos < rawClassBody.length && /\s/.test(rawClassBody[bodyPos])) bodyPos++;
+        if (bodyPos >= rawClassBody.length) break;
+
+        const nextSemi = rawClassBody.indexOf(';', bodyPos);
+        const nextOpenBrace = rawClassBody.indexOf('{', bodyPos);
+
+        if (nextSemi !== -1 && (nextOpenBrace === -1 || nextSemi < nextOpenBrace)) {
+          const fieldDecl = rawClassBody.slice(bodyPos, nextSemi).trim();
+          const fieldMatch = fieldDecl.match(
+            /^(?:public|private|protected|static|final|\s)*\s*(?:int|double|float|long|short|byte|boolean|char|String)\s+([a-zA-Z0-9_$]+)(?:\s*=\s*(.+))?$/
+          );
+          if (fieldMatch) {
+            const fieldName = fieldMatch[1];
+            const initVal = fieldMatch[2] !== undefined ? fieldMatch[2] : 'null';
+            fieldLines.push(`this.${fieldName} = ${initVal};`);
+          }
+          bodyPos = nextSemi + 1;
+        } else if (nextOpenBrace !== -1) {
+          const header = rawClassBody.slice(bodyPos, nextOpenBrace).trim();
+          const closeMethodBrace = this.findMatchingDelimiter(rawClassBody, nextOpenBrace, '{', '}');
+          if (closeMethodBrace === -1) break;
+          const methodBody = rawClassBody.slice(nextOpenBrace + 1, closeMethodBrace);
+
+          const sigMatch = header.match(
+            /(?:public|private|protected|static|final|\s)*\s*(?:([A-Za-z0-9_$<>\[\]]+)\s+)?([a-zA-Z0-9_$]+)\s*\(([^)]*)\)\s*$/
+          );
+          if (sigMatch) {
+            const mName = sigMatch[2];
+            const params = sigMatch[3];
+
+            const cleanParams = params
+              .split(',')
+              .map((p) => {
+                const parts = p.trim().split(/\s+/);
+                return parts.length > 0 ? parts[parts.length - 1] : '';
+              })
+              .filter(Boolean)
+              .join(', ');
+
+            if (mName === className) {
+              customConstructor = `constructor(${cleanParams}) {\n    ${fieldLines.join('\n    ')}\n    ${methodBody}\n  }`;
+              fieldLines.length = 0;
+            } else {
+              methodDefs.push(`${mName}(${cleanParams}) {\n    ${methodBody}\n  }`);
+            }
+          }
+          bodyPos = closeMethodBrace + 1;
         } else {
-          let cleanedMethod = trimmed
-            .replace(/\b(public|private|protected|static|final)\s+/g, '')
-            .replace(/\b(?:int|double|float|long|short|byte|boolean|char|void|String)\s+([a-zA-Z0-9_$]+\s*\()/, '$1');
-          methodLines.push(cleanedMethod);
+          break;
         }
       }
 
-      const jsClassDef = `class ${name} {\n  constructor(...args) {\n    ${fieldLines.join('\n    ')}\n  }\n  ${methodLines.join(';\n  ')}\n}`;
+      const ctorCode = customConstructor
+        ? customConstructor
+        : `constructor(...args) {\n    ${fieldLines.join('\n    ')}\n  }`;
+
+      const jsClassDef = `class ${className}${extendsClass} {\n  ${ctorCode}\n  ${methodDefs.join('\n  ')}\n}`;
       classesJs.push(jsClassDef);
 
       classDeclRegex.lastIndex = closeBraceIdx + 1;
