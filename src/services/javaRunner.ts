@@ -441,30 +441,20 @@ export class JavaRunnerService {
   private static transpileJavaClasses(javaCode: string): string {
     let code = javaCode.replace(/\/\*[\s\S]*?\*\/|([^\\:]|^)\/\/.*$/gm, '$1');
 
-    // Fix missing 'class' keyword if someone writes `public Account {` or `Account {` at top level
     const controlKeywords = new Set(['if', 'for', 'while', 'switch', 'try', 'catch', 'else', 'finally', 'class', 'interface', 'enum', 'do']);
-    code = code.replace(/\b(public|private|protected)?\s*([A-Z][a-zA-Z0-9_$]*)\s*\{/g, (match, modifier, name) => {
-      if (controlKeywords.has(name.toLowerCase())) return match;
-      const idx = code.indexOf(match);
-      const preceding = code.slice(Math.max(0, idx - 20), idx);
-      if (/\b(class|interface|enum)\b/.test(preceding)) return match;
-      return `class ${name} {`;
-    });
+    const classDeclRegex = /\b(?:(public|private|protected)\s+)?(?:class\s+)?([A-Z][a-zA-Z0-9_$]*)\s*\{/g;
 
+    let match: RegExpExecArray | null;
     const classesJs: string[] = [];
-    let searchPos = 0;
-    while (searchPos < code.length) {
-      const classMatch = code.slice(searchPos).match(/\bclass\s+([A-Z][a-zA-Z0-9_$]*)\s*\{/);
-      if (!classMatch || classMatch.index === undefined) break;
-      const absStart = searchPos + classMatch.index;
-      const className = classMatch[1];
-      if (className === 'Main') {
-        searchPos = absStart + classMatch[0].length;
-        continue;
-      }
-      const openBraceIdx = absStart + classMatch[0].length - 1;
+
+    while ((match = classDeclRegex.exec(code)) !== null) {
+      const name = match[2];
+      if (controlKeywords.has(name.toLowerCase())) continue;
+      if (name === 'Main') continue;
+
+      const openBraceIdx = match.index + match[0].length - 1;
       const closeBraceIdx = this.findMatchingDelimiter(code, openBraceIdx, '{', '}');
-      if (closeBraceIdx === -1) break;
+      if (closeBraceIdx === -1) continue;
 
       const rawClassBody = code.slice(openBraceIdx + 1, closeBraceIdx);
       const fieldLines: string[] = [];
@@ -489,10 +479,10 @@ export class JavaRunnerService {
         }
       }
 
-      const jsClassDef = `class ${className} {\n  constructor(...args) {\n    ${fieldLines.join('\n    ')}\n  }\n  ${methodLines.join(';\n  ')}\n}`;
+      const jsClassDef = `class ${name} {\n  constructor(...args) {\n    ${fieldLines.join('\n    ')}\n  }\n  ${methodLines.join(';\n  ')}\n}`;
       classesJs.push(jsClassDef);
 
-      searchPos = closeBraceIdx + 1;
+      classDeclRegex.lastIndex = closeBraceIdx + 1;
     }
 
     return classesJs.join('\n\n');
