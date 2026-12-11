@@ -635,6 +635,9 @@ export class JavaRunnerService {
       body = body.replace(typeReg, 'let $1$2');
     });
 
+    // Custom class object declarations (e.g. Account account = new Account(); or Node head;)
+    body = body.replace(/\b([A-Z][a-zA-Z0-9_$]*)\s+([a-zA-Z0-9_$]+)(\s*=\s*|\s*;)/g, 'let $2$3');
+
     // String methods
     body = body.replace(/\.charAt\((.*?)\)/g, '[$1]');
     body = body.replace(/\.equals\((.*?)\)/g, '== $1');
