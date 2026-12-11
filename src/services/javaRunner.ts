@@ -107,7 +107,8 @@ export class JavaRunnerService {
     expectedOutput: string
   ): ExecutionResult {
     const startTime = performance.now();
-    const cleanCode = code.trim();
+    const sanitizedCode = code.trim().replace(/""/g, '"');
+    const cleanCode = sanitizedCode;
 
     // 1. Basic Java Syntax & Structure checks
     if (!cleanCode) {
