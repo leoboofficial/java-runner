@@ -435,6 +435,69 @@ export class JavaRunnerService {
   /**
    * Transpile and run simplified Java algorithm code safely in browser environment
    */
+  /**
+   * Transpile and run simplified Java algorithm code safely in browser environment
+   */
+  private static transpileJavaClasses(javaCode: string): string {
+    let code = javaCode.replace(/\/\*[\s\S]*?\*\/|([^\\:]|^)\/\/.*$/gm, '$1');
+
+    // Fix missing 'class' keyword if someone writes `public Account {` or `Account {` at top level
+    const controlKeywords = new Set(['if', 'for', 'while', 'switch', 'try', 'catch', 'else', 'finally', 'class', 'interface', 'enum', 'do']);
+    code = code.replace(/\b(public|private|protected)?\s*([A-Z][a-zA-Z0-9_$]*)\s*\{/g, (match, modifier, name) => {
+      if (controlKeywords.has(name.toLowerCase())) return match;
+      const idx = code.indexOf(match);
+      const preceding = code.slice(Math.max(0, idx - 20), idx);
+      if (/\b(class|interface|enum)\b/.test(preceding)) return match;
+      return `class ${name} {`;
+    });
+
+    const classesJs: string[] = [];
+    let searchPos = 0;
+    while (searchPos < code.length) {
+      const classMatch = code.slice(searchPos).match(/\bclass\s+([A-Z][a-zA-Z0-9_$]*)\s*\{/);
+      if (!classMatch || classMatch.index === undefined) break;
+      const absStart = searchPos + classMatch.index;
+      const className = classMatch[1];
+      if (className === 'Main') {
+        searchPos = absStart + classMatch[0].length;
+        continue;
+      }
+      const openBraceIdx = absStart + classMatch[0].length - 1;
+      const closeBraceIdx = this.findMatchingDelimiter(code, openBraceIdx, '{', '}');
+      if (closeBraceIdx === -1) break;
+
+      const rawClassBody = code.slice(openBraceIdx + 1, closeBraceIdx);
+      const fieldLines: string[] = [];
+      const methodLines: string[] = [];
+
+      const lines = rawClassBody.split(';');
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const fieldMatch = trimmed.match(
+          /^(?:public|private|protected|static|final|\s)*\s*(?:int|double|float|long|short|byte|boolean|char|String)\s+([a-zA-Z0-9_$]+)(?:\s*=\s*(.+))?$/
+        );
+        if (fieldMatch && !trimmed.includes('(')) {
+          const fieldName = fieldMatch[1];
+          const initVal = fieldMatch[2] !== undefined ? fieldMatch[2] : 'null';
+          fieldLines.push(`this.${fieldName} = ${initVal};`);
+        } else {
+          let cleanedMethod = trimmed
+            .replace(/\b(public|private|protected|static|final)\s+/g, '')
+            .replace(/\b(?:int|double|float|long|short|byte|boolean|char|void|String)\s+([a-zA-Z0-9_$]+\s*\()/, '$1');
+          methodLines.push(cleanedMethod);
+        }
+      }
+
+      const jsClassDef = `class ${className} {\n  constructor(...args) {\n    ${fieldLines.join('\n    ')}\n  }\n  ${methodLines.join(';\n  ')}\n}`;
+      classesJs.push(jsClassDef);
+
+      searchPos = closeBraceIdx + 1;
+    }
+
+    return classesJs.join('\n\n');
+  }
+
   private static interpretJava(javaCode: string, rawInput: string): string {
     const inputTokens = rawInput
       .trim()
@@ -448,6 +511,9 @@ export class JavaRunnerService {
     let jsCode = javaCode;
     // Remove comments
     jsCode = jsCode.replace(/\/\*[\s\S]*?\*\/|([^\\:]|^)\/\/.*$/gm, '$1');
+
+    // Transpile any top-level helper classes (e.g. class Account { ... }) into JS classes
+    const transpiledClasses = this.transpileJavaClasses(jsCode);
 
     // Extract main method body using balanced brace matching (supports optional `throws ...`)
     const mainHeaderMatch = jsCode.match(
@@ -463,6 +529,11 @@ export class JavaRunnerService {
       if (lastBrace !== -1) {
         body = body.substring(0, lastBrace);
       }
+    }
+
+    // Prepend transpiled helper classes so they are in scope during main execution
+    if (transpiledClasses) {
+      body = `${transpiledClasses}\n\n${body}`;
     }
 
     // Transform try/catch/finally & try-with-resources before variable replacements
